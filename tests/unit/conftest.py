@@ -6,12 +6,13 @@ import io
 import json
 import os
 import tempfile
-from pathlib import Path
 from typing import Any, AsyncGenerator, Callable, Generator
 
 import pytest
 import pytest_asyncio
+from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
+from jwt.algorithms import ECAlgorithm
 from pydantic import BaseModel, SecretStr
 from pydantic_core import PydanticUndefined
 from sqlalchemy import text
@@ -25,7 +26,7 @@ from metadata_backend.conf.deployment import Deployment
 from metadata_backend.conf.keystone import KeystoneConfig
 from metadata_backend.conf.ldap import CscLdapConfig
 from metadata_backend.conf.metax import MetaxConfig
-from metadata_backend.conf.oidc import OIDCConfig
+from metadata_backend.conf.oidc import DPoPKey, OIDCConfig, parse_dpop_key
 from metadata_backend.conf.pid import CscPidConfig
 from metadata_backend.conf.rems import RemsConfig
 from metadata_backend.conf.ror import RorConfig
@@ -57,7 +58,6 @@ from metadata_backend.database.postgres.services.registration import Registratio
 from metadata_backend.database.postgres.services.submission import SubmissionService
 from metadata_backend.helpers.logger import _audit_formatter, _audit_handler
 from metadata_backend.server import create_app
-from metadata_backend.services.auth_service import DPoPHandler
 from tests.sync import sync_clients, sync_key_pair
 
 _engine: AsyncEngine | None = None
@@ -271,16 +271,14 @@ def nbis_client(monkeypatch, session) -> Generator[TestClient]:
 
 
 @pytest.fixture
-def dpop_test_jwks(tmp_path: Path, monkeypatch) -> Path:
-    """Create a test JWKS file for DPoP handler."""
-    jwks_file_path = Path(__file__).parent.parent / "test_files" / "keys" / "jwks.json"
-    test_jwks = json.loads(jwks_file_path.read_text())
+def dpop_key(monkeypatch) -> DPoPKey:
+    """Configure the test DPoP key in OIDC_JWKS.
 
-    jwks_file = tmp_path / "jwks.json"
-    jwks_file.write_text(json.dumps(test_jwks))
-    monkeypatch.setattr(DPoPHandler, "PRIVATE_JWK_PATH", jwks_file)
-
-    return jwks_file
+    :returns: The test key
+    """
+    jwks = json.dumps({"keys": [json.loads(ECAlgorithm.to_jwk(ec.generate_private_key(ec.SECP256R1())))]})
+    monkeypatch.setenv("OIDC_JWKS", jwks)
+    return parse_dpop_key(jwks)
 
 
 @pytest.fixture

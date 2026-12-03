@@ -7,19 +7,17 @@ import threading
 import time
 from base64 import urlsafe_b64encode
 from http.cookies import SimpleCookie
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import parse_qs
 
 import jwt as pyjwt
 import pytest
 import requests
-from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import HTTPException
 from fastapi.responses import RedirectResponse
 from idpyoidc.client.exception import OidcServiceError
 from idpyoidc.message import oidc
-from jwt.algorithms import ECAlgorithm
+from pydantic import ValidationError
 from requests import PreparedRequest, Response
 from requests.adapters import HTTPAdapter
 from starlette import status
@@ -50,7 +48,7 @@ def userinfo_requests(monkeypatch):
 
 
 @pytest.fixture
-def pouta_handler(mock_oidc_url, dpop_test_jwks, monkeypatch) -> AuthServiceHandler:
+def pouta_handler(mock_oidc_url, dpop_key, monkeypatch) -> AuthServiceHandler:
     """AuthServiceHandler with DPoP that has already fetched the provider's discovery document."""
     monkeypatch.setenv("OIDC_DPOP", "true")
     handler = AuthServiceHandler()
@@ -61,7 +59,7 @@ def pouta_handler(mock_oidc_url, dpop_test_jwks, monkeypatch) -> AuthServiceHand
     return handler
 
 
-async def test_auth(csc_client, dpop_test_jwks, monkeypatch):
+async def test_auth(csc_client, dpop_key, monkeypatch):
     """Test OIDC authentication flow."""
 
     mock_oidc_url = "http://mock/oidc"
@@ -119,10 +117,10 @@ async def test_auth(csc_client, dpop_test_jwks, monkeypatch):
     mock_rph.finalize.assert_called_once_with(mock_oidc_url, {"iss": mock_oidc_url, "code": mock_code})
 
 
-async def test_dpop_proof_generation(dpop_test_jwks):
+async def test_dpop_proof_generation(dpop_key):
     """Test DPoP proof JWT generation and structure."""
     handler = DPoPHandler(
-        token_endpoint="https://oidc.example.com/token", userinfo_endpoint="https://oidc.example.com/userinfo"
+        dpop_key, token_endpoint="https://oidc.example.com/token", userinfo_endpoint="https://oidc.example.com/userinfo"
     )
 
     assert handler.nonce is None
@@ -169,10 +167,10 @@ async def test_dpop_proof_generation(dpop_test_jwks):
     assert payload_dict["ath"] == expected_ath
 
 
-async def test_dpop_request(dpop_test_jwks, monkeypatch):
+async def test_dpop_request(dpop_key, monkeypatch):
     """Test that DPoP requests add DPoP header and convert Bearer to DPoP."""
     handler = DPoPHandler(
-        token_endpoint="https://oidc.example.com/token", userinfo_endpoint="https://oidc.example.com/userinfo"
+        dpop_key, token_endpoint="https://oidc.example.com/token", userinfo_endpoint="https://oidc.example.com/userinfo"
     )
 
     # Mock requests.request to track both token and userinfo calls
@@ -218,20 +216,6 @@ async def test_dpop_request(dpop_test_jwks, monkeypatch):
     assert handler.nonce == server_nonce
 
 
-async def test_dpop_key_loaded_once(dpop_test_jwks):
-    """Test that the private DPoP key is read once, not for every login."""
-    first = DPoPHandler(
-        token_endpoint="https://oidc.example.com/token", userinfo_endpoint="https://oidc.example.com/userinfo"
-    )
-    dpop_test_jwks.unlink()
-    second = DPoPHandler(
-        token_endpoint="https://oidc.example.com/token", userinfo_endpoint="https://oidc.example.com/userinfo"
-    )
-
-    assert second.private_key is first.private_key
-    assert second.public_jwk == first.public_jwk
-
-
 @pytest.mark.parametrize(
     ("provider_info", "missing"),
     [
@@ -240,16 +224,17 @@ async def test_dpop_key_loaded_once(dpop_test_jwks):
         ({"token_endpoint": "https://oidc.example.com/token", "userinfo_endpoint": ""}, "userinfo"),
     ],
 )
-async def test_dpop_handler_requires_endpoints(dpop_test_jwks, provider_info, missing):
+async def test_dpop_handler_requires_endpoints(dpop_key, provider_info, missing):
     """Test that a DPoP handler cannot be created without the endpoints it adds proofs to."""
     with pytest.raises(ValueError, match=f"OIDC provider has no {missing} endpoint for DPoP"):
-        DPoPHandler.from_provider_info(provider_info)
+        DPoPHandler.from_provider_info(dpop_key, provider_info)
 
 
-async def test_dpop_handler_from_provider_info(dpop_test_jwks):
+async def test_dpop_handler_from_provider_info(dpop_key):
     """Test that a DPoP handler is created for the endpoints in the provider's metadata."""
     handler = DPoPHandler.from_provider_info(
-        {"token_endpoint": "https://oidc.example.com/token", "userinfo_endpoint": "https://oidc.example.com/userinfo"}
+        dpop_key,
+        {"token_endpoint": "https://oidc.example.com/token", "userinfo_endpoint": "https://oidc.example.com/userinfo"},
     )
 
     assert handler.token_endpoint == "https://oidc.example.com/token"
@@ -268,11 +253,11 @@ def _response(
     return response
 
 
-async def test_dpop_request_nonce_retry(dpop_test_jwks, monkeypatch):
+async def test_dpop_request_nonce_retry(dpop_key, monkeypatch):
     """Test that a request rejected for want of the provider's nonce is sent once more with the nonce."""
     token_url = "https://oidc.example.com/token"
     userinfo_url = "https://oidc.example.com/userinfo"
-    handler = DPoPHandler(token_endpoint=token_url, userinfo_endpoint=userinfo_url)
+    handler = DPoPHandler(dpop_key, token_endpoint=token_url, userinfo_endpoint=userinfo_url)
     mock_request = MagicMock(
         side_effect=[
             # Token endpoint: error in the body of a 400 response (RFC 9449 Section 8)
@@ -306,10 +291,10 @@ async def test_dpop_request_nonce_retry(dpop_test_jwks, monkeypatch):
     assert handler.nonce == "nonce-2"
 
 
-async def test_dpop_request_no_retry(dpop_test_jwks, monkeypatch):
+async def test_dpop_request_no_retry(dpop_key, monkeypatch):
     """Test that other errors, and a nonce error with the nonce already sent, are not retried."""
     token_url = "https://oidc.example.com/token"
-    handler = DPoPHandler(token_endpoint=token_url, userinfo_endpoint="https://oidc.example.com/userinfo")
+    handler = DPoPHandler(dpop_key, token_endpoint=token_url, userinfo_endpoint="https://oidc.example.com/userinfo")
     handler.nonce = "nonce-1"
     mock_request = MagicMock(
         side_effect=[
@@ -334,7 +319,7 @@ async def test_dpop_request_no_retry(dpop_test_jwks, monkeypatch):
         {"token_endpoint": "http://mock/oidc/token"},
     ],
 )
-async def test_dpop_callback_without_endpoint(csc_client, dpop_test_jwks, monkeypatch, provider_info):
+async def test_dpop_callback_without_endpoint(csc_client, dpop_key, monkeypatch, provider_info):
     """Test that a DPoP login fails, rather than going without proofs, if the provider lacks an endpoint."""
     monkeypatch.setenv("OIDC_DPOP", "true")
     handler = AuthServiceHandler()
@@ -350,67 +335,7 @@ async def test_dpop_callback_without_endpoint(csc_client, dpop_test_jwks, monkey
     handler._rph.finalize.assert_not_called()
 
 
-# Private JWKS files that DPoPHandler cannot load
-INVALID_JWKS = [
-    None,  # No key file
-    {"keys": [{"kty": "EC", "crv": "P-256", "x": "AAAA", "y": "AAAA", "d": "AAAA"}]},  # Not a valid EC key
-    # A valid EC key, but not on P-256, so it cannot sign ES256 proofs
-    {"keys": [json.loads(ECAlgorithm.to_jwk(ec.generate_private_key(ec.SECP384R1())))]},
-]
-
-
-def _use_jwks(tmp_path: Path, monkeypatch, jwks: dict | None) -> Path:
-    """Point DPoPHandler at a key file holding the JWKS, or at a missing file if the JWKS is None.
-
-    :returns: Path of the key file
-    """
-    key_file = tmp_path / "private_jwks.json"  # Not the dpop_test_jwks fixture's file
-    if jwks is not None:
-        key_file.write_text(json.dumps(jwks))
-    monkeypatch.setattr(DPoPHandler, "PRIVATE_JWK_PATH", key_file)
-    return key_file
-
-
-@pytest.mark.parametrize("jwks", INVALID_JWKS)
-async def test_dpop_key_failure_not_cached(dpop_test_jwks, tmp_path, monkeypatch, jwks):
-    """Test that an invalid key fails every time until it is fixed, and the fixed key then loads without a restart."""
-    valid_jwks = json.loads(dpop_test_jwks.read_text())
-    key_file = _use_jwks(tmp_path, monkeypatch, jwks)
-    endpoints = {
-        "token_endpoint": "https://oidc.example.com/token",
-        "userinfo_endpoint": "https://oidc.example.com/userinfo",
-    }
-
-    for _ in range(2):
-        with pytest.raises(ValueError):
-            DPoPHandler(**endpoints)
-
-    key_file.write_text(json.dumps(valid_jwks))
-    assert DPoPHandler(**endpoints).private_key is not None
-
-
-@pytest.mark.parametrize("jwks", INVALID_JWKS)
-async def test_dpop_callback_invalid_key(csc_client, tmp_path, monkeypatch, jwks):
-    """Test that a DPoP login with an unreadable, invalid or non-P-256 key fails with 401."""
-    monkeypatch.setenv("OIDC_DPOP", "true")
-    _use_jwks(tmp_path, monkeypatch, jwks)
-    handler = AuthServiceHandler()
-    handler._rph = MagicMock()
-    handler._rph.get_session_information.return_value = {"iss": "http://mock/oidc"}
-    handler._login_started["state"] = 0  # A login in progress
-    handler._rph.get_client_from_session_key.return_value.get_context.return_value.provider_info = {
-        "token_endpoint": "http://mock/oidc/token",
-        "userinfo_endpoint": "http://mock/oidc/userinfo",
-    }
-
-    with pytest.raises(HTTPException) as e:
-        await handler.callback("state", "code")
-
-    assert e.value.status_code == status.HTTP_401_UNAUTHORIZED
-    handler._rph.finalize.assert_not_called()
-
-
-def test_dpop_httpc(dpop_test_jwks, monkeypatch):
+def test_dpop_httpc(dpop_key, monkeypatch):
     """Test that idpyoidc's client sends its requests, and those for the provider's keys, through dpop_request."""
     monkeypatch.setenv("OIDC_URL", "http://mock/oidc")
     monkeypatch.setenv("OIDC_CLIENT_SECRET", "x" * 32)  # idpyoidc requires at least 16 characters
@@ -421,7 +346,7 @@ def test_dpop_httpc(dpop_test_jwks, monkeypatch):
     assert client.keyjar.httpc is dpop_request
 
 
-async def test_dpop_request_outside_login(dpop_test_jwks, monkeypatch):
+async def test_dpop_request_outside_login(dpop_key, monkeypatch):
     """Test that idpyoidc requests outside an OIDC login are sent without DPoP headers."""
     mock_request = MagicMock()
     monkeypatch.setattr("metadata_backend.services.auth_service.requests.request", mock_request)
@@ -480,12 +405,10 @@ async def test_get_pouta_access_token_from_userinfo_no_retry_without_nonce_error
     mock_request.assert_called_once()
 
 
-async def test_get_pouta_access_token_from_userinfo_without_dpop(
-    mock_oidc_url, userinfo_requests, tmp_path, monkeypatch
-):
+async def test_get_pouta_access_token_from_userinfo_without_dpop(mock_oidc_url, userinfo_requests, monkeypatch):
     """Test that without DPoP the Pouta userinfo request sends a Bearer token, and needs no DPoP key."""
     monkeypatch.setenv("OIDC_DPOP", "false")
-    _use_jwks(tmp_path, monkeypatch, None)  # No key file
+    monkeypatch.delenv("OIDC_JWKS", raising=False)  # No DPoP key
     handler = AuthServiceHandler()
     handler._provider_info = {"userinfo_endpoint": f"{mock_oidc_url}/userinfo"}
     mock_request = userinfo_requests(_response(status.HTTP_200_OK, body={"pouta_access_token": "pouta-token"}))
@@ -582,19 +505,7 @@ async def test_get_pouta_access_token_discovery_without_userinfo_endpoint(pouta_
     mock_request.assert_not_called()
 
 
-@pytest.mark.parametrize("jwks", INVALID_JWKS)
-async def test_get_pouta_access_token_invalid_key(pouta_handler, userinfo_requests, tmp_path, monkeypatch, jwks):
-    """Test that the Pouta userinfo request with an unreadable, invalid or non-P-256 key fails with 401."""
-    mock_request = userinfo_requests()
-    _use_jwks(tmp_path, monkeypatch, jwks)
-
-    with pytest.raises(HTTPException) as e:
-        await pouta_handler.get_pouta_access_token_from_userinfo("oidc-token")
-    assert e.value.status_code == status.HTTP_401_UNAUTHORIZED
-    mock_request.assert_not_called()
-
-
-async def test_concurrent_dpop_callbacks(csc_client, dpop_test_jwks, monkeypatch):
+async def test_concurrent_dpop_callbacks(csc_client, dpop_key, monkeypatch):
     """Test that overlapping OIDC callbacks on one event loop each send their own DPoP proofs."""
 
     issuer = "http://mock/oidc"
@@ -731,7 +642,7 @@ OIDC_ISSUER = "http://mock/oidc"
 
 
 @pytest.fixture
-def oidc_provider(dpop_test_jwks, monkeypatch) -> MagicMock:
+def oidc_provider(dpop_key, monkeypatch) -> MagicMock:
     """A mock OIDC provider for the real RPHandler, whose requests all go through dpop_request.
 
     :returns: The mock of requests.request, whose `bodies` maps each path to its response body
@@ -857,3 +768,12 @@ async def test_unfinished_logins_expire(oidc_provider, monkeypatch):
     with pytest.raises(KeyError):
         handler.rph.get_session_information(first)
     assert list(handler._login_started) == [second]
+
+
+def test_dpop_key_checked_at_startup(monkeypatch):
+    """Test that the auth service, created at startup, cannot be created with DPoP but no valid key."""
+    monkeypatch.setenv("OIDC_DPOP", "true")
+    monkeypatch.setenv("OIDC_JWKS", '{"keys": []}')
+
+    with pytest.raises(ValidationError, match="OIDC_JWKS"):
+        AuthServiceHandler()

@@ -49,10 +49,8 @@ get_env: ## Get secrets needed for integration tests from vault
 		exit 1; \
 	fi
 
-	# Create empty .env.secret and private_jwks.json file.
-	@mkdir -p private
+	# Create empty .env.secret file.
 	> tests/integration/.env.secret
-	> private/private_jwks.json
 
 	# Create .tests/integration/.env file.
 	cp tests/integration/.env.example tests/integration/.env
@@ -75,8 +73,7 @@ get_env: ## Get secrets needed for integration tests from vault
 	$(call write_integration_test_secret_group,sd-submit/s3) \
 	$(call write_integration_test_secret_group,sd-submit/rems) \
 	$(call write_integration_test_secret_group,sd-submit/uv) \
-	$(call write_secret_to_file,$$HOME/.config/pnpm/auth.ini,artifactory,npmrc) \
-	vault kv get --field=oidc_jwks secret/sd-submit/secrets >> private/private_jwks.json;
+	$(call write_secret_to_file,$$HOME/.config/pnpm/auth.ini,artifactory,npmrc);
 
 	$(call write_line,### VAULT SECRETS END ###)
 
@@ -88,10 +85,6 @@ get_ci_env: ## Get secrets needed for CI tests from vault
 		echo "VAULT_ADDR environment variable needs to be set. Aborting."; \
 		exit 1; \
 	fi
-
-	# Copy test JWKS file to private directory.
-	@mkdir -p private
-	cp tests/test_files/keys/jwks.json private/private_jwks.json
 
 	# Create .tests/integration/.env file.
 	cp tests/integration/.env.example tests/integration/.env
