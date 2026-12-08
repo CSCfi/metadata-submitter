@@ -7,8 +7,11 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 
 ## [Unreleased]
 
+## [2026.12.0] - 2026-12-08
+
 ### Changed
 
+- The background ingest scanner opens its transactions with the new `transaction()` helper in `database/postgres/repository.py`, which the admin CLI also uses.
 - (admins) An audit record written before authentication, for example when a request fails before it is authenticated, has no `user_id` field instead of `user_id` null.
 - (admins) The NBIS deployment requires `OPENBAO_URL`. The server does not start without it, and neither does a database upgrade that still has to run migration `20260917_01`.
 - (users) Every path under `/sync` requires a valid sync token, so an unknown path, or `/sync` without `SYNC_CLIENTS`, returns 401 instead of 404.
@@ -24,11 +27,23 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 
 ### Removed
 
+- (admins) `scripts/reencrypt_objects.py`. Use `python -m metadata_backend.scripts.admin reencrypt-objects` instead.
 - The unused Bigpicture Submission accession type. Bigpicture submissions already use the dataset accession as their ID.
 
 ### Added
 
+- (admins) Migration `20261203_01` adds unique indexes of submission names within a project (`uq_submissions_submission_name`) and of metadata object names by type within a project (`uq_objects_object_name`), and an index of `submissions.published` for the sync endpoints. The database upgrade (migration `20261203_01`) fails if a project has duplicate submission names, or duplicate metadata object names of the same type.
+- (admins) `move-submission` moves a submission and its metadata objects to another project (in Bigpicture, to another owning user). It is allowed only once the submission has been published and ingested. It is refused if the target project already uses the submission's name or one of its object names. The operator must confirm the move by typing the submission id.
+- (admins) An admin CLI (`python -m metadata_backend.scripts.admin`) with the commands `reencrypt-objects` and `move-submission <submission_id> <target_project_id>`.
 - (admins) `/sync` requests are written to the audit log. Their records name the verified sync token's issuer in a `sync_client` field instead of `user_id`.
+
+### Fixed
+
+- (users) Submission names within a project, and metadata object names by type within a project, are now enforced by unique indexes. Before, only the application checked them, so two concurrent requests could store the same name.
+
+### Security
+
+- (admins) The re-encryption script requires `OPENBAO_URL` in every deployment, and no longer decrypts objects when it is missing.
 
 ## [2026.11.2] - 2026-11-27
 
@@ -1161,7 +1176,8 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 - Files are also validated during submission process.
 
 
-[Unreleased]: https://gitlab.ci.csc.fi/sds-dev/sd-submit/metadata-submitter/compare/2026.11.2...HEAD
+[Unreleased]: https://gitlab.ci.csc.fi/sds-dev/sd-submit/metadata-submitter/compare/2026.12.0...HEAD
+[2026.12.0]: https://gitlab.ci.csc.fi/sds-dev/sd-submit/metadata-submitter/compare/2026.11.2...2026.12.0
 [2026.11.2]: https://gitlab.ci.csc.fi/sds-dev/sd-submit/metadata-submitter/compare/2026.11.1...2026.11.2
 [2026.11.1]: https://gitlab.ci.csc.fi/sds-dev/sd-submit/metadata-submitter/compare/2026.11.0...2026.11.1
 [2026.11.0]: https://gitlab.ci.csc.fi/sds-dev/sd-submit/metadata-submitter/compare/2026.10.2...2026.11.0
