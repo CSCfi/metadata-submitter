@@ -214,7 +214,7 @@ async def test_import_requires_dataset_accession(import_service):
     [
         "BPDST001",
         # Another object type's prefix.
-        _DATASET_ID.replace("-dataset-", "-image-"),
+        _DATASET_ID.replace("-Dataset-", "-Image-"),
         # Characters outside the random part's alphabet.
         f"{_DATASET_ID[:-6]}abcde1",
         f"{_DATASET_ID}/files",

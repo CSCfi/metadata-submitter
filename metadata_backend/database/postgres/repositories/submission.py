@@ -7,8 +7,8 @@ from typing import Awaitable, Callable, Sequence
 from sqlalchemy import ColumnElement, and_, delete, func, select
 from sqlalchemy.exc import DBAPIError
 
+from metadata_backend.api.exceptions import SystemException
 from metadata_backend.api.models.submission import Submission, SubmissionWorkflow
-from metadata_backend.api.services.accession import generate_submission_accession
 
 from ..models import SubmissionEntity
 from ..repository import session
@@ -39,9 +39,8 @@ class SubmissionRepository:
         # Validate submission document.
         Submission.model_validate(entity.document)
 
-        # Generate accession.
         if entity.submission_id is None:
-            entity.submission_id = generate_submission_accession(entity.workflow)
+            raise SystemException("Submission id must be assigned before the submission is added.")
 
         session().add(entity)
         await session().flush()

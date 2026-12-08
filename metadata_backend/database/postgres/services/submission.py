@@ -181,12 +181,12 @@ class SubmissionService:
 
         return submission
 
-    async def add_submission(self, submission: Submission, *, submission_id: str | None = None) -> str:
+    async def add_submission(self, submission: Submission, *, submission_id: str) -> str:
         """Add a new submission to the database.
 
         :param submission: the submission
-        :param submission_id: submission id that overrides the default one
-        :returns: the automatically assigned submission id
+        :param submission_id: the submission id
+        :returns: the submission id
         """
 
         # Check that the submission name does not already exist in the project.

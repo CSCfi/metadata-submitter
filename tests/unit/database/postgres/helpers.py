@@ -6,6 +6,8 @@ from typing import Any
 
 from metadata_backend.api.models.models import File
 from metadata_backend.api.models.submission import SubmissionWorkflow
+from metadata_backend.api.processors.xml.bigpicture import BP_DATASET_OBJECT_TYPE
+from metadata_backend.api.services.accession import generate_bp_accession, generate_sd_accession
 from metadata_backend.database.postgres.models import ObjectEntity, SubmissionEntity
 
 # Create entities used in Postgres repositories.
@@ -14,6 +16,7 @@ from metadata_backend.database.postgres.models import ObjectEntity, SubmissionEn
 
 def create_submission_entity(
     *,
+    submission_id: str | None = None,
     name: str | None = None,
     project_id: str | None = None,
     bucket: str | None = None,
@@ -28,6 +31,12 @@ def create_submission_entity(
     created: datetime | None = None,
     modified: datetime | None = None,
 ) -> SubmissionEntity:
+    if submission_id is None:
+        # Bigpicture submissions use the dataset accession as the submission id.
+        if workflow == SubmissionWorkflow.BP:
+            submission_id = generate_bp_accession(BP_DATASET_OBJECT_TYPE)
+        else:
+            submission_id = generate_sd_accession()
     if name is None:
         name = f"name_{uuid.uuid4()}"
     if project_id is None:
@@ -50,6 +59,7 @@ def create_submission_entity(
     }
 
     return SubmissionEntity(
+        submission_id=submission_id,
         name=name,
         project_id=project_id,
         bucket=bucket,

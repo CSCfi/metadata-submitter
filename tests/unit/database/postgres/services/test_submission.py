@@ -10,6 +10,7 @@ import pytest
 from metadata_backend.api.exceptions import UserException
 from metadata_backend.api.json import to_json_dict
 from metadata_backend.api.models.submission import Rems, Submission, SubmissionWorkflow
+from metadata_backend.api.services.accession import generate_sd_accession
 from metadata_backend.database.postgres.repositories.submission import (
     SubmissionRepository,
     SubmissionSort,
@@ -59,7 +60,7 @@ async def test_add_and_get_submission(
         description=description,
     )
 
-    submission_id = await submission_service.add_submission(submission)
+    submission_id = await submission_service.add_submission(submission, submission_id=generate_sd_accession())
 
     def assert_recent(dt: datetime, window: timedelta = timedelta(minutes=1)) -> None:
         if dt.tzinfo is None:
@@ -109,7 +110,7 @@ async def test_add_and_get_submission(
 
     # Test that submission name must be unique within a project.
     with pytest.raises(UserException, match=f"Submission with name '{name}' already exists in project '{project_id}'"):
-        await submission_service.add_submission(submission)
+        await submission_service.add_submission(submission, submission_id=generate_sd_accession())
 
 
 async def test_get_submissions(submission_repository: SubmissionRepository, submission_service: SubmissionService):

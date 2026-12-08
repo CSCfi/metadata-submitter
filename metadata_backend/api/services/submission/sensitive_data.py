@@ -11,7 +11,7 @@ from ...json import to_json_dict
 from ...models.models import File
 from ...models.submission import Submission, SubmissionWorkflow
 from ...processors.xml.processors import XmlStringDocumentsProcessor
-from ..accession import generate_submission_accession
+from ..accession import generate_sd_accession
 from ..project import ProjectService
 from .submission import ObjectSubmission, ObjectSubmissionService
 
@@ -72,7 +72,7 @@ class SensitiveDataObjectSubmissionService(ObjectSubmissionService):
         :return: the submission id.
         """
 
-        return generate_submission_accession(self._workflow)
+        return generate_sd_accession()
 
     @override
     def prepare_create_submission(self, project_id: str, submission_id: str) -> Submission:
