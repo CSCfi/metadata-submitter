@@ -4,7 +4,7 @@ import logging
 
 from metadata_backend.api.models.rems import Organization
 from metadata_backend.conf.deployment import deployment_config
-from tests.unit.patches.user import patch_verify_authorization, patch_verify_user_project
+from tests.unit.patches.user import patch_verify_user, patch_verify_user_project
 
 from ...patches.rems_service import patch_rems_get_licenses, patch_rems_get_workflows
 from ..services.test_rems import assert_organisation, create_workflow_and_license
@@ -21,7 +21,7 @@ async def test_rems(csc_client):
 
     with (
         patch_verify_user_project,
-        patch_verify_authorization,
+        patch_verify_user,
         patch_rems_get_workflows(rems_workflows),
         patch_rems_get_licenses(rems_licenses),
     ):

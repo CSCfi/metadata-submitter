@@ -5,7 +5,8 @@ direct or envelope encryption. The stored bytes will determine which.
 Metadata objects created before this migration are all unencrypted.
 
 Metadata object are encrypted during the migration if OPENBAO_URL environment
-variable is defined.
+variable is defined. A deployment that requires encryption (NBIS) refuses to
+migrate without it.
 """
 
 import asyncio
@@ -15,8 +16,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable
 import sqlalchemy as sa
 from alembic import op
 
-from metadata_backend.api.services.openbao import OpenBaoService
-from metadata_backend.conf.openbao import openbao_config
+from metadata_backend.api.services.openbao import OpenBaoService, create_openbao_service
 from metadata_backend.database.postgres.services.object import decode_object, encode_object
 
 revision = "20260917_01"
@@ -33,9 +33,9 @@ _BATCH = 500
 
 @asynccontextmanager
 async def _openbao() -> AsyncIterator[OpenBaoService | None]:
-    """The OpenBao service if the OPENBAO_URL environment variable is defined."""
+    """The OpenBao service if the OPENBAO_URL environment variable is defined; required by NBIS."""
 
-    service = OpenBaoService() if openbao_config().OPENBAO_URL else None
+    service = create_openbao_service()
     try:
         yield service
     finally:

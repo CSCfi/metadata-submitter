@@ -59,6 +59,7 @@ from metadata_backend.helpers.logger import _audit_formatter, _audit_handler
 from metadata_backend.server import create_app
 from metadata_backend.services.auth_service import DPoPHandler
 from tests.sync import sync_clients, sync_key_pair
+from tests.unit.patches.openbao_service import patch_create_openbao_service
 
 _engine: AsyncEngine | None = None
 _session_factory: SessionFactory | None = None
@@ -262,6 +263,7 @@ def csc_client(monkeypatch, session) -> Generator[TestClient]:
 @pytest.fixture
 def nbis_client(monkeypatch, session) -> Generator[TestClient]:
     set_deployment_env(monkeypatch, Deployment.NBIS)
+    patch_create_openbao_service(monkeypatch)
     app = create_app(session)
     with TestClient(app) as client:
         yield client

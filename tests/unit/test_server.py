@@ -8,8 +8,10 @@ from fastapi import FastAPI
 from pydantic import ValidationError
 
 from metadata_backend import __version__
+from metadata_backend.api.exceptions import SystemException
 from metadata_backend.conf.deployment import Deployment
-from metadata_backend.server import lifespan, main
+from metadata_backend.server import create_app, lifespan, main
+from tests.unit.conftest import set_deployment_env
 
 
 def test_main_csc(monkeypatch):
@@ -122,3 +124,15 @@ async def test_logs_server_started_and_stopped(caplog):
             assert caplog.messages == ["Server started"]
 
     assert caplog.messages == ["Server started", "Server stopping", "Server stopped"]
+
+
+def test_create_app_nbis_requires_openbao(monkeypatch, session):
+    """The NBIS deployment, which encrypts its metadata objects, is not created without OPENBAO_URL."""
+    set_deployment_env(monkeypatch, Deployment.NBIS)
+    monkeypatch.delenv("OPENBAO_URL", raising=False)
+
+    with pytest.raises(
+        SystemException,
+        match=r"^OPENBAO_URL is required in NBIS deployment to encrypt metadata objects\.$",
+    ):
+        create_app(session)

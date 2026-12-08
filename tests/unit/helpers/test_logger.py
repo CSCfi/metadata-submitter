@@ -73,15 +73,13 @@ def test_audit_record_format(audit_records) -> None:
         "levelname": "AUDIT",
         "message": "Submission published",
         "action": "submission.publish",
-        # Not within a request.
-        "user_id": None,
         "submission_id": "sub1",
     }
 
 
 def test_audit_details_renamed_if_clashing(audit_records) -> None:
-    # 'user_id' clashes, so it is written as 'user_id_'.
-    audit_event("test.action", "Test action", name="test", created="now", user_id="someone")
+    # 'user_id' and 'sync_client' clash, so they are written as 'user_id_' and 'sync_client_'.
+    audit_event("test.action", "Test action", name="test", created="now", user_id="someone", sync_client="other")
 
     [record] = audit_records()
     del record["time"]
@@ -89,9 +87,9 @@ def test_audit_details_renamed_if_clashing(audit_records) -> None:
         "levelname": "AUDIT",
         "message": "Test action",
         "action": "test.action",
-        # The user is not replaced.
-        "user_id": None,
+        # The details do not become the caller.
         "user_id_": "someone",
+        "sync_client_": "other",
         "name": "test",
         "created": "now",
     }
@@ -115,17 +113,49 @@ def test_audit_record_written_regardless_of_log_level(audit_records, monkeypatch
 
 def test_audit_event_has_request_user(audit_records) -> None:
     """Test that an audit record has the user of the current request."""
-    state = AuditState()
+    state = AuditState(caller_field="user_id")
     token = audit_state.set(state)
     try:
         # Not authenticated yet.
         audit_event("test.before", "Before authentication")
-        state.user_id = "user1"
+        state.caller = "user1"
         audit_event("test.after", "After authentication")
     finally:
         audit_state.reset(token)
 
-    assert [r["user_id"] for r in audit_records()] == [None, "user1"]
+    records = audit_records()
+    assert [r["user_id"] for r in records] == [None, "user1"]
+    assert all("sync_client" not in r for r in records)
+
+
+def test_audit_event_without_caller_field(audit_records) -> None:
+    """Test that an audit record has no caller before the request's authentication names its field."""
+    token = audit_state.set(AuditState())
+    try:
+        audit_event("test.action", "Test action")
+    finally:
+        audit_state.reset(token)
+
+    [record] = audit_records()
+    assert "user_id" not in record
+    assert "sync_client" not in record
+
+
+def test_audit_event_has_caller_field(audit_records) -> None:
+    """Test that an audit record names the caller in the field the request's authentication sets."""
+    state = AuditState(caller_field="sync_client")
+    token = audit_state.set(state)
+    try:
+        # Not verified yet.
+        audit_event("test.before", "Before verification")
+        state.caller = "sync.example"
+        audit_event("test.after", "After verification")
+    finally:
+        audit_state.reset(token)
+
+    records = audit_records()
+    assert [r["sync_client"] for r in records] == [None, "sync.example"]
+    assert all("user_id" not in r for r in records)
 
 
 def test_json_format() -> None:
@@ -187,7 +217,7 @@ def test_text_format_escapes_control_characters() -> None:
     server_line = _formatter("TEXT").format(_log_record("server", "Authorization failed: path: %s", path))
     assert server_line.endswith(f"Authorization failed: path: {escaped_path}")
 
-    log_record = _log_record("audit", f"GET {path} 401", action="http.request", user_id=None, details={})
+    log_record = _log_record("audit", f"GET {path} 401", action="http.request", caller={"user_id": None}, details={})
     audit_line = _audit_formatter("TEXT").format(log_record)
     assert audit_line.endswith(f'action="http.request" user_id=null message="GET {escaped_path} 401"')
 
@@ -256,7 +286,7 @@ def test_audit_text_format_quotes_message() -> None:
     The path has been percent-decoded, so '%20' and '%22' are a space and a quote.
     """
     path = '/v1/x action="submission.delete" user_id="admin" status=200 x="'
-    record = _log_record("audit", f"DELETE {path} 404", action="http.request", user_id=None, details={})
+    record = _log_record("audit", f"DELETE {path} 404", action="http.request", caller={"user_id": None}, details={})
     line = _audit_formatter("TEXT").format(record)
 
     message = json.dumps(f"DELETE {path} 404")
@@ -272,13 +302,13 @@ def test_audit_text_format() -> None:
         "audit",
         "Submission published",
         action="submission.publish",
-        user_id=None,
+        caller={"sync_client": "sync.example"},
         details={"path": "/v1/a b", "user_id": "someone"},
     )
     line = _audit_formatter("TEXT").format(record)
     assert line.endswith(
-        '[AUDIT   ] action="submission.publish" user_id=null path="/v1/a b" user_id_="someone"'
-        ' message="Submission published"'
+        '[AUDIT   ] action="submission.publish" sync_client="sync.example"'
+        ' path="/v1/a b" user_id_="someone" message="Submission published"'
     )
     # The record's own level is not changed.
     assert record.levelname == "INFO"

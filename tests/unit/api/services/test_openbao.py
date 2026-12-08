@@ -12,8 +12,10 @@ from metadata_backend.api.services.openbao import (
     OpenBaoService,
     _is_asymmetric,
     _write_envelope,
+    create_openbao_service,
     is_encrypted,
 )
+from metadata_backend.conf.deployment import Deployment
 from metadata_backend.conf.openbao import DIRECT, ENVELOPE, ObjectEncryption, OpenBaoConfig
 from tests.unit.openbao import MockOpenBaoService
 
@@ -140,6 +142,34 @@ def _set_openbao_env(**overrides: str) -> OpenBaoConfig:
 def test_missing_url() -> None:
     with pytest.raises(SystemException, match="are required to encrypt metadata objects"):
         OpenBaoService(_set_openbao_env(OPENBAO_URL=""))
+
+
+def test_create_service_without_url_csc(monkeypatch) -> None:
+    """The CSC deployment starts without encryption."""
+    monkeypatch.setenv("DEPLOYMENT", Deployment.CSC)
+    monkeypatch.delenv("OPENBAO_URL", raising=False)
+    assert create_openbao_service() is None
+
+
+def test_create_service_without_url_nbis(monkeypatch) -> None:
+    """The NBIS deployment does not start without encryption."""
+    monkeypatch.setenv("DEPLOYMENT", Deployment.NBIS)
+    monkeypatch.delenv("OPENBAO_URL", raising=False)
+    with pytest.raises(
+        SystemException,
+        match=r"^OPENBAO_URL is required in NBIS deployment to encrypt metadata objects\.$",
+    ):
+        create_openbao_service()
+
+
+@pytest.mark.parametrize("deployment", list(Deployment))
+def test_create_service_with_url(monkeypatch, deployment: Deployment) -> None:
+    monkeypatch.setenv("DEPLOYMENT", deployment)
+    monkeypatch.setenv("OPENBAO_URL", "http://openbao:8200")
+    monkeypatch.setenv("OPENBAO_TOKEN", "test-token")
+    monkeypatch.delenv("OPENBAO_KUBERNETES_ROLE", raising=False)
+    monkeypatch.setenv("OPENBAO_OBJECT_KEY_NAME", "test-key")
+    assert isinstance(create_openbao_service(), OpenBaoService)
 
 
 @pytest.mark.parametrize("key_name", ["kärlek", "x" * (_MAX_KEY_NAME_LENGTH + 1)])

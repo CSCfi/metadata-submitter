@@ -1,8 +1,11 @@
+from abc import ABC, abstractmethod
 from contextvars import ContextVar
 from http.cookies import SimpleCookie
 from typing import Any, Callable, MutableMapping
 
+import anyio.to_thread
 import jwt
+from fastapi.security.utils import get_authorization_scheme_param
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import Headers
 from starlette.requests import Request
@@ -14,11 +17,41 @@ from ..api.exceptions import AppException, SystemException, UnauthorizedUserExce
 from ..api.models.models import User
 from ..api.services.auth import AuthService
 from ..conf.deployment import deployment_config
+from ..conf.sync import sync_config
 from ..database.postgres.repository import SessionFactory, session_factory_context
-from ..helpers.logger import LOG, AuditState, audit_event, audit_state
+from ..helpers.logger import (
+    LOG,
+    SYNC_CLIENT_FIELD,
+    USER_ID_FIELD,
+    AuditState,
+    audit_event,
+    audit_state,
+)
 from .models.app import app_state
 
 AUTH_COOKIE = "access_token"
+
+# The allowlist for algorithms the sync JWT tokens are signed with.
+SYNC_TOKEN_ALGORITHM = "ES256"
+
+# How much the clock of the sync client may differ from ours.
+SYNC_TOKEN_LEEWAY = 30
+
+# Mandatory sync JWT token claims.
+SYNC_TOKEN_CLAIMS = ["iss", "sub", "aud", "iat", "exp"]
+
+
+def is_path_under(path: str, *prefixes: str) -> bool:
+    """
+    Check if a path is under one of the path prefixes.
+
+    A prefix is matched as whole path segments, so that '/v1x' is not under '/v1'.
+
+    :param path: The request path.
+    :param prefixes: The path prefixes.
+    :returns: True if the path is under one of the prefixes.
+    """
+    return any(path == prefix or path.startswith(f"{prefix}/") for prefix in prefixes)
 
 
 class SessionMiddleware:
@@ -60,7 +93,7 @@ class SessionMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
         # Only intercept requests that are given a database transaction.
-        elif not path.startswith(self.transaction_paths):
+        elif not is_path_under(path, *self.transaction_paths):
             await self.app(scope, receive, send)
         else:
             method = scope["method"]
@@ -141,77 +174,146 @@ class SessionMiddleware:
                     self.session_context.reset(token)
 
 
-class AuthMiddleware:
-    """Authenticate API requests."""
+class AuthMiddleware(ABC):
+    """
+    Authenticate the requests under a path prefix.
 
-    def __init__(self, app: ASGIApp, auth_service: AuthService):
+    Decides which requests are authenticated, records the caller for the audit records, and
+    sends an error response if the authentication or the request fails. Subclasses implement
+    the authentication itself.
+    """
+
+    def __init__(self, app: ASGIApp, prefix: str, caller_field: str):
+        """
+        Initialize the middleware.
+
+        :param app: The wrapped ASGI app.
+        :param prefix: The path prefix of the requests to authenticate.
+        :param caller_field: The audit line field that names the caller of an authenticated
+            request, such as 'user_id'. It must be in helpers/logger.py:_RESERVED_AUDIT_FIELDS.
+        """
         self.app = app
-        self.auth_service = auth_service
-        self.api_prefix_v1 = deployment_config().API_PREFIX_V1
+        self.prefix = prefix
+        self.caller_field = caller_field
+
+    def is_protected(self, path: str) -> bool:
+        """
+        Check if a path is protected by this middleware, which then requires the request to be authenticated.
+
+        :param path: The request path.
+        :returns: True if the path is protected by this middleware.
+        """
+        return is_path_under(path, self.prefix)
+
+    @abstractmethod
+    async def authenticate(self, scope: Scope) -> str:
+        """
+        Authenticate the request, and save the caller for the route.
+
+        :param scope: The ASGI scope of the request.
+        :returns: The caller, written in the caller_field of the request's audit records.
+        :raises UnauthorizedUserException: if the authentication failed.
+        """
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
 
-        # Only intercept HTTP requests.
-        if scope["type"] != "http":
+        # Only intercept HTTP requests that this middleware authenticates.
+        if scope["type"] != "http" or not self.is_protected(path):
             await self.app(scope, receive, send)
-        # Only intercept API requests.
-        elif not path.startswith(self.api_prefix_v1):
-            await self.app(scope, receive, send)
-        else:
-            method = scope["method"]
+            return
 
-            # Runs before response is processed by the route.
+        method = scope["method"]
+        LOG.debug("Authenticating request: method: %s, path: %s", method, path)
 
-            # Before request is processed by the route.
-            LOG.debug("Authenticating request: method: %s, path: %s", method, path)
+        response_started = False
 
-            response_started = False
+        async def tracking_send(message: Message) -> None:
+            nonlocal response_started
+            await send(message)
+            # The response has started only once its start has been sent.
+            if message["type"] == "http.response.start":
+                response_started = True
 
-            async def tracking_send(message: Message) -> None:
-                nonlocal response_started
-                await send(message)
-                # The response has started only once its start has been sent.
-                if message["type"] == "http.response.start":
-                    response_started = True
+        try:
+            audit = audit_state.get()
+            if audit is not None:
+                # The records name the caller in this field, also when the authentication fails.
+                audit.caller_field = self.caller_field
+            caller = await self.authenticate(scope)
+            if audit is not None:
+                audit.caller = caller
+            await self.app(scope, receive, tracking_send)
+        except Exception as exc:
+            if response_started:
+                # FastAPI has already sent a response, such as its generic 500 error, which cannot be replaced.
+                LOG.exception("Exception after the response started: method: %s, path: %s", method, path)
+            else:
+                await _send_error_response(scope, receive, send, exc)
 
-            try:
-                # Extract JWT token or API key.
-                jwt_token, api_key = await extract_jwt_token_and_api_key(method, path, scope)
 
-                # Authorize user.
-                user = await verify_authorization(method, path, self.auth_service, jwt_token, api_key)
+class UserAuthMiddleware(AuthMiddleware):
+    """Authenticate the user of an API request with a JWT token, session cookie or API key."""
 
-                # Save user in the request state.
-                state = scope.setdefault("state", {})
-                state["user"] = user
+    def __init__(self, app: ASGIApp, auth_service: AuthService):
+        """
+        Initialize the middleware.
 
-                # Save user for the audit records of the request.
-                audit = audit_state.get()
-                if audit is not None:
-                    audit.user_id = user.user_id
+        :param app: The wrapped ASGI app.
+        :param auth_service: The service to validate JWT tokens and API keys.
+        """
+        super().__init__(app, deployment_config().API_PREFIX_V1, USER_ID_FIELD)
+        self.auth_service = auth_service
 
-                await self.app(scope, receive, tracking_send)
-            except Exception as exc:
-                if response_started:
-                    # A response, such as the generic error one, has already been sent and cannot be replaced.
-                    LOG.exception("Exception after the response started: method: %s, path: %s", method, path)
-                else:
-                    await _send_error_response(scope, receive, send, exc)
+    async def authenticate(self, scope: Scope) -> str:
+        method, path = scope["method"], scope.get("path", "")
+
+        # Extract JWT token or API key.
+        jwt_token, api_key = await extract_jwt_token_and_api_key(method, path, scope)
+
+        # Authenticate user.
+        user = await verify_user(method, path, self.auth_service, jwt_token, api_key)
+
+        # Save user in the request state.
+        state = scope.setdefault("state", {})
+        state["user"] = user
+
+        return user.user_id
+
+
+class SyncAuthMiddleware(AuthMiddleware):
+    """Authenticate the sync client of a sync request with its signed bearer token.
+
+    A sync client is a service, not a user, so the audit records name it in their own field.
+    """
+
+    def __init__(self, app: ASGIApp):
+        """
+        Initialize the middleware.
+
+        :param app: The wrapped ASGI app.
+        """
+        super().__init__(app, deployment_config().API_PREFIX_SYNC, SYNC_CLIENT_FIELD)
+
+    async def authenticate(self, scope: Scope) -> str:
+        # The signature is checked against every configured key, so off the event loop.
+        return await anyio.to_thread.run_sync(verify_sync_client, Headers(scope=scope).get("authorization"))
 
 
 class AuditMiddleware:
     """
-    Write an audit record of every API request.
+    Write an audit record of every API and sync request.
 
     This is the outermost middleware, so that the record has the status the client received.
     It sets the audit_state context variable for the request, and the authentication middleware
-    sets the state's user once the user is authenticated, so that the record has the user.
+    of the request's path sets the state's caller (AuthMiddleware), so that the record has it.
     """
 
     def __init__(self, app: ASGIApp):
         self.app = app
-        self.api_prefix_v1 = deployment_config().API_PREFIX_V1
+        config = deployment_config()
+        # The paths whose requests are audited.
+        self.audit_paths = (config.API_PREFIX_V1, config.API_PREFIX_SYNC)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
@@ -219,8 +321,8 @@ class AuditMiddleware:
         # Only intercept HTTP requests.
         if scope["type"] != "http":
             await self.app(scope, receive, send)
-        # Only intercept API requests.
-        elif not path.startswith(self.api_prefix_v1):
+        # Only intercept API and sync requests.
+        elif not is_path_under(path, *self.audit_paths):
             await self.app(scope, receive, send)
         else:
             token = audit_state.set(AuditState())
@@ -248,20 +350,31 @@ class AuditMiddleware:
 
 def add_middlewares(app: ASGIApp, auth_service: AuthService, session_context: ContextVar[AsyncSession]) -> ASGIApp:
     """
-    Wrap the app with the audit, session and authentication middleware.
+    Wrap the app with the audit, session and authentication middlewares.
 
     The audit middleware is the outermost one, so that it records the status the client received.
-    The session middleware wraps the authentication middleware, so that the database session is
-    available when the authentication middleware validates an API key.
+    The session middleware wraps the authentication middlewares, so that the database session is
+    available when UserAuthMiddleware validates an API key.
 
     :param app: The FastAPI app.
     :param auth_service: The service to validate JWT tokens and API keys.
     :param session_context: The context variable for the request session.
     :returns: The wrapped app.
     """
-    auth_middleware = AuthMiddleware(app, auth_service)
+    auth_middleware = add_auth_middlewares(app, auth_service)
     session_middleware = SessionMiddleware(auth_middleware, session_context, lambda: app_state(app).session_factory)
     return AuditMiddleware(session_middleware)
+
+
+def add_auth_middlewares(app: ASGIApp, auth_service: AuthService) -> ASGIApp:
+    """
+    Wrap the app with the user and sync authentication middlewares.
+
+    :param app: The FastAPI app.
+    :param auth_service: The service to validate JWT tokens and API keys.
+    :returns: The wrapped app.
+    """
+    return UserAuthMiddleware(SyncAuthMiddleware(app), auth_service)
 
 
 async def _send_error_response(scope: Scope, receive: Receive, send: Send, exc: Exception) -> None:
@@ -276,7 +389,9 @@ async def _send_error_response(scope: Scope, receive: Receive, send: Send, exc: 
     await response(scope, receive, send)
 
 
-async def extract_jwt_token_and_api_key(method: str, path: str, scope: MutableMapping[str, Any]) -> tuple[str, str]:
+async def extract_jwt_token_and_api_key(
+    method: str, path: str, scope: MutableMapping[str, Any]
+) -> tuple[str | None, str | None]:
     headers = Headers(scope=scope)
     cookies = {}
     if headers.get("cookie"):
@@ -314,21 +429,23 @@ async def extract_jwt_token_and_api_key(method: str, path: str, scope: MutableMa
     return jwt_token, api_key
 
 
-async def verify_authorization(
+async def verify_user(
     method: str,
     path: str,
     auth_service: AuthService,
     jwt_token: str | None = None,
     api_key: str | None = None,
 ) -> User:
-    """Verify the jwt authorization token and returns the authorized user.
+    """Authenticate the user of an API request with a JWT token or an API key.
+
+    The sync client of a sync request is authenticated by verify_sync_client instead.
 
     :param method: The HTTP method.
     :param path: The request path.
     :param auth_service: service to validate JWT tokens and API keys.
     :param jwt_token: The JWT token.
     :param api_key: The API key.
-    :returns: The authorized user.
+    :returns: The authenticated user.
     """
 
     if jwt_token:
@@ -354,3 +471,51 @@ async def verify_authorization(
             raise UnauthorizedUserException("Authorization failed")
     else:
         raise UnauthorizedUserException("Authorization failed")
+
+
+def verify_sync_client(authorization: str | None) -> str:
+    """Authenticate the sync client of a sync request with its signed bearer token.
+
+    The sync client signs the JWT token with its private key, and this service verifies it
+    with the client's public key from SYNC_CLIENTS.
+
+    :param authorization: The Authorization header.
+    :returns: The issuer of the sync client whose key verified the token.
+    :raises UnauthorizedUserException: if the bearer token verification failed.
+    """
+
+    scheme, token = get_authorization_scheme_param(authorization)
+
+    config = sync_config()
+    if scheme.lower() != "bearer" or not token or not config.SYNC_CLIENTS:
+        raise UnauthorizedUserException("Authorization failed")
+
+    # Every configured public key is tried. This allows the sync client to
+    # replace a key while the previous one is still accepted.
+    error: jwt.InvalidTokenError | None = None
+    for client in config.SYNC_CLIENTS:
+        for public_key in client.public_keys:
+            try:
+                jwt.decode(
+                    token,
+                    key=public_key,
+                    algorithms=[SYNC_TOKEN_ALGORITHM],
+                    audience=config.SYNC_AUDIENCE,
+                    issuer=client.iss,
+                    leeway=SYNC_TOKEN_LEEWAY,
+                    options={"require": SYNC_TOKEN_CLAIMS},
+                )
+                LOG.debug("Sync request authorized for %s.", client.iss)
+                return client.iss
+            except jwt.InvalidSignatureError as ex:
+                # Not the key this token was signed with, which is the expected
+                # answer from every key but one.
+                if error is None:
+                    error = ex
+            except jwt.InvalidTokenError as ex:
+                # A key verified the signature, so this is about the token itself.
+                error = ex
+
+    # The specific error is logged but not reported to the caller.
+    LOG.info("Sync token verification failed: %s", error)
+    raise UnauthorizedUserException("Authorization failed")

@@ -35,7 +35,7 @@ class OpenBaoConfig(SecretSettings):
         default=None,
         description=(
             "URL of the OpenBao server. Defining it makes a deployment encrypt the metadata "
-            "objects it stores in the database."
+            "objects it stores in the database. Required by the NBIS deployment."
         ),
     )
     OPENBAO_TOKEN: SecretStr | None = Field(

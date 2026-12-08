@@ -13,8 +13,14 @@ from metadata_backend.conf.deployment import Deployment, deployment_config
 from metadata_backend.database.postgres.repositories.submission import SubmissionRepository
 from metadata_backend.server import create_app
 from tests.sync import sign_sync_token, sync_claims, sync_headers
-from tests.unit.conftest import TEST_SYNC_AUDIENCE, TEST_SYNC_ISSUER, TEST_SYNC_PRIVATE_KEY
+from tests.unit.conftest import (
+    TEST_SYNC_AUDIENCE,
+    TEST_SYNC_ISSUER,
+    TEST_SYNC_PRIVATE_KEY,
+    set_deployment_env,
+)
 from tests.unit.database.postgres.helpers import create_submission_entity
+from tests.unit.patches.openbao_service import patch_create_openbao_service
 
 BP_SUBMISSION_DIR = Path(__file__).parent.parent.parent.parent / "test_files" / "xml" / "bigpicture" / "2.0"
 
@@ -33,15 +39,32 @@ def _served_paths(client: TestClient) -> set[str]:
 
 
 def test_sync_routes_no_key(monkeypatch, session):
-    monkeypatch.setenv("DEPLOYMENT", Deployment.NBIS)
-    monkeypatch.setenv("JWT_KEY", "bW9jay1zZWNyZXQtd2hpY2gtaXMtYXQtbGVhc3QtMzItYnl0ZXM=")
+    set_deployment_env(monkeypatch, Deployment.NBIS)
+    patch_create_openbao_service(monkeypatch)
     monkeypatch.delenv("SYNC_CLIENTS", raising=False)
-    monkeypatch.setenv("CRYPT4GH_PUBLIC_KEY_URL", "http://keys.test/key")
 
     with TestClient(create_app(session)) as client:
         paths = _served_paths(client)
 
     assert not [path for path in paths if "/sync/" in path]
+
+
+def test_sync_without_clients(monkeypatch, session):
+    """Without SYNC_CLIENTS, a sync request is rejected before routing, even with a signed token."""
+    set_deployment_env(monkeypatch, Deployment.NBIS)
+    patch_create_openbao_service(monkeypatch)
+    monkeypatch.delenv("SYNC_CLIENTS", raising=False)
+
+    with TestClient(create_app(session)) as client:
+        response = client.get(_sync_url(), headers=SYNC_HEADERS)
+
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+
+
+def test_sync_csc(csc_client):
+    """A CSC deployment, which has no sync clients, rejects sync requests."""
+    response = csc_client.get(_sync_url(), headers=SYNC_HEADERS)
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
 
 
 def test_sync_routes_with_key(nbis_client):
@@ -63,6 +86,47 @@ def test_sync_invalid_key(nbis_client):
     )
 
     assert response.status_code == status.HTTP_401_UNAUTHORIZED
+
+
+def test_sync_audited(nbis_client, audit_records):
+    """A sync request is audited with the issuer of the verified token as the client."""
+
+    response = nbis_client.get(_sync_url(), params={"publishedStart": "2026-01-01T00:00:00Z"}, headers=SYNC_HEADERS)
+
+    assert response.status_code == status.HTTP_200_OK
+    [record] = audit_records()
+    del record["time"]
+    assert record == {
+        "levelname": "AUDIT",
+        "action": "http.request",
+        "message": f"GET {_sync_url()} 200",
+        "sync_client": TEST_SYNC_ISSUER,
+        "method": "GET",
+        "path": _sync_url(),
+        "route": _sync_url(),
+        "status": status.HTTP_200_OK,
+    }
+
+
+def test_sync_unauthorized_audited(nbis_client, audit_records):
+    """A sync request that fails verification is audited without a client."""
+
+    response = nbis_client.get(_sync_url(), params={"publishedStart": "2026-01-01T00:00:00Z"})
+
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+    [record] = audit_records()
+    del record["time"]
+    assert record == {
+        "levelname": "AUDIT",
+        "action": "http.request",
+        "message": f"GET {_sync_url()} 401",
+        "sync_client": None,
+        "method": "GET",
+        "path": _sync_url(),
+        # The request did not reach a route.
+        "route": None,
+        "status": status.HTTP_401_UNAUTHORIZED,
+    }
 
 
 def test_sync_security(nbis_client):

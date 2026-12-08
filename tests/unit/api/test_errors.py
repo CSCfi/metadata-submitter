@@ -4,13 +4,13 @@ import pytest
 
 from metadata_backend.api.errors import ServerErrorProblem, UserErrorProblem, ValidationErrorProblem
 from metadata_backend.conf.deployment import deployment_config
-from tests.unit.patches.user import patch_get_user_projects, patch_verify_authorization, patch_verify_user_project
+from tests.unit.patches.user import patch_get_user_projects, patch_verify_user, patch_verify_user_project
 
 
 def test_unknown_path_error(csc_client, nbis_client):
     """Test that a request to an unknown path is a user error."""
     api_prefix_v1 = deployment_config().API_PREFIX_V1
-    with patch_verify_authorization:
+    with patch_verify_user:
         for client in (csc_client, nbis_client):
             response = client.get(f"{api_prefix_v1}/invalid_url")
             data = response.json()
@@ -23,7 +23,7 @@ def test_unknown_path_error(csc_client, nbis_client):
 def test_unsupported_method_error(nbis_client):
     """Test that a request with a method that the path does not support is a user error."""
     api_prefix_v1 = deployment_config().API_PREFIX_V1
-    with patch_verify_authorization:
+    with patch_verify_user:
         # Creating submissions is not supported in the NBIS deployment.
         response = nbis_client.post(f"{api_prefix_v1}/submissions", json={})
         data = response.json()
@@ -36,7 +36,7 @@ def test_unsupported_method_error(nbis_client):
 def test_problem_json_get_submissions_error(csc_client, nbis_client):
     """Test middleware converts errors to problem JSON when getting an unknown submission."""
     api_prefix_v1 = deployment_config().API_PREFIX_V1
-    with patch_verify_authorization, patch_get_user_projects, patch_verify_user_project:
+    with patch_verify_user, patch_get_user_projects, patch_verify_user_project:
         for client in (csc_client, nbis_client):
             response = client.get(f"{api_prefix_v1}/submissions/unknown")
             data = response.json()
@@ -55,7 +55,7 @@ def test_problem_json_get_submissions_error(csc_client, nbis_client):
 def test_problem_json_post_submissions_error(csc_client):
     """Test middleware converts errors to problem JSON when posting an invalid submission JSON."""
     api_prefix_v1 = deployment_config().API_PREFIX_V1
-    with patch_verify_authorization:
+    with patch_verify_user:
         response = csc_client.post(f"{api_prefix_v1}/submissions", json={})
         data = response.json()
         assert response.status_code == 400

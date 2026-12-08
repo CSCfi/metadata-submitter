@@ -9,7 +9,7 @@ from metadata_backend.conf.deployment import deployment_config
 from metadata_backend.database.postgres.repositories.submission import SUB_FIELD_METADATA, SUB_FIELD_REMS
 from metadata_backend.services.metax_service import MetaxServiceHandler
 from tests.unit.database.postgres.helpers import create_submission_entity
-from tests.unit.patches.user import patch_verify_authorization, patch_verify_user_project
+from tests.unit.patches.user import patch_verify_user, patch_verify_user_project
 
 from ...patches.pid_service import patch_pid_create_draft_doi
 from ...patches.rems_service import MOCK_REMS_DEFAULT_LICENSE_ID, MOCK_REMS_DEFAULT_WORKFLOW_ID
@@ -25,7 +25,7 @@ async def test_publish_submission_sd_invalid_metax_metadata(csc_client, submissi
 
     with (
         patch_verify_user_project,
-        patch_verify_authorization,
+        patch_verify_user,
         patch.object(
             MetaxServiceHandler,
             "validate_dataset_metadata",

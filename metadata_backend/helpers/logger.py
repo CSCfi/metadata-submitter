@@ -154,9 +154,12 @@ LOG = logging.getLogger("server")
 LOG.setLevel(_config.LOG_LEVEL)
 
 
-# The fields of every audit line. A detail with one of these names is written with '_' appended,
-# for example 'user_id_', so that it does not replace the field.
-_AUDIT_LINE_FIELDS = {"levelname", "message", "time", "action", "user_id"}
+USER_ID_FIELD = "user_id"
+SYNC_CLIENT_FIELD = "sync_client"
+
+# Reserved audit fields. A detail field matching one is written with '_' appended, for example
+# 'user_id_', so that it does not replace the reserved field.
+_RESERVED_AUDIT_FIELDS = {"levelname", "message", "time", "action", USER_ID_FIELD, SYNC_CLIENT_FIELD}
 
 
 def _audit_details(record: logging.LogRecord) -> dict[str, Any]:
@@ -166,15 +169,15 @@ def _audit_details(record: logging.LogRecord) -> dict[str, Any]:
     :returns: The details, renamed where they would replace a field of the audit line.
     """
     details: dict[str, Any] = record.__dict__.get("details", {})
-    return {f"{key}_" if key in _AUDIT_LINE_FIELDS else key: value for key, value in details.items()}
+    return {f"{key}_" if key in _RESERVED_AUDIT_FIELDS else key: value for key, value in details.items()}
 
 
 class TextAuditFormatter(TextFormatter):
     """Format an audit record as a text line with the level 'AUDIT', followed by its fields.
 
     A plain logging.Formatter writes only the fields named in its format string, but the details
-    passed to audit_event differ from action to action. This formatter writes the action, the user,
-    every detail and the message as key value pairs, for example:
+    passed to audit_event differ from action to action. This formatter writes the action, the
+    caller, every detail and the message as key value pairs, for example:
 
         [2026-10-23T12:46:45.123Z] [AUDIT   ] action="submission.publish" user_id="user1"
         submission_id="abc" message="Submission published"
@@ -184,7 +187,9 @@ class TextAuditFormatter(TextFormatter):
     The message can contain request data, such as a path, that may add fields, for
     example a (forged) user_id. To prevent this, message is quoted like other values,
     and written last, so that a parser that extracts a field value by field name reads
-    the real one.
+    the real one. The field that names the caller, such as user_id, is written even when
+    the caller is not known, as null, so that a forged one in the message is never the only
+    one on the line.
     """
 
     def __init__(self) -> None:
@@ -199,7 +204,8 @@ class TextAuditFormatter(TextFormatter):
         """
         fields = {
             "action": record.__dict__.get("action"),
-            "user_id": record.__dict__.get("user_id"),
+            # The one field that names the caller, for example {'user_id': 'user1'}.
+            **record.__dict__.get("caller", {}),
             **_audit_details(record),
             "message": record.getMessage(),
         }
@@ -213,17 +219,19 @@ class TextAuditFormatter(TextFormatter):
 
 
 class JsonAuditFormatter(UtcJsonFormatter):
-    """Format an audit record as a JSON line, with the details passed to audit_event at the top level."""
+    """Format an audit record as a JSON line, with the caller and details passed by audit_event at the top level."""
 
     def add_fields(self, log_data: dict[str, Any], record: logging.LogRecord, message_dict: dict[str, Any]) -> None:
-        """Add the record's fields to the JSON line, replacing 'details' with the details themselves.
+        """Add the record's fields to the JSON line, replacing 'caller' and 'details' with their fields.
 
         :param log_data: The fields of the JSON line.
         :param record: The audit record.
         :param message_dict: The message, if a dict was logged instead of a string.
         """
         super().add_fields(log_data, record, message_dict)
+        log_data.pop("caller", None)
         log_data.pop("details", None)
+        log_data.update(record.__dict__.get("caller", {}))
         log_data.update(_audit_details(record))
 
 
@@ -251,37 +259,37 @@ AUDIT.addHandler(_audit_handler)
 
 @dataclass
 class AuditState:
-    """What audit records of the current API request are written with."""
+    """The state that audit records are written with."""
 
-    # Set by the authentication middleware once the user is authenticated.
-    user_id: str | None = None
+    # The field that names the caller.
+    caller_field: str | None = None
+
+    # The caller, such as the user id.
+    caller: str | None = None
 
 
-# Set by the audit middleware for each API request.
+# The state that audit records are written with, if any (set by the audit middleware for each request).
 audit_state: ContextVar[AuditState | None] = ContextVar("audit_state", default=None)
 
 
 def audit_event(action: str, message: str, **details: Any) -> None:
-    """Write an audit record of the action with the user of the current request.
+    """Write an audit record of the action with the audit state, if any.
+
+    The state's caller is written in the state's caller_field, for example 'user_id' or
+    'sync_client', null when not known. Without a state or a caller_field, it is not written.
 
     The details are passed to logging as one 'details' field, so that logging never sees their
     names, and the audit formatters write them at the top level of the audit line. A detail named
     after a field of the audit line, such as 'user_id', is written with '_' appended (see
-    _AUDIT_LINE_FIELDS). Never pass tokens, API keys or other secrets as details.
+    _RESERVED_AUDIT_FIELDS). Never pass tokens, API keys or other secrets as details.
 
     :param action: The action, for example 'submission.publish'.
     :param message: A description of the action, for example 'Submission published'.
     :param details: Further details of the action in snake_case, for example 'submission_id'.
     """
     state = audit_state.get()
-    AUDIT.info(
-        message,
-        extra={
-            "action": action,
-            "user_id": state.user_id if state else None,
-            "details": details,
-        },
-    )
+    caller = {state.caller_field: state.caller} if state and state.caller_field else {}
+    AUDIT.info(message, extra={"action": action, "caller": caller, "details": details})
 
 
 class CallbackQueryFilter(logging.Filter):
