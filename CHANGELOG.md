@@ -7,6 +7,18 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- (admins) The `DISCOVERY_URL` example uses `datasets.bigpicture.eu`.
+- (users) Imported dataset accessions must have the format `{BP_CENTER_ID}-Dataset-xxxxxx-xxxxxx`, the format of datasets that have already been released.
+- (users) Bigpicture accessions use the object type in PascalCase, for example `aa-Image-acbdef-ghjkmn` or `aa-BiologicalBeing-acbdef-ghjkmn`. Each sample type has its own type (`BiologicalBeing`, `Case`, `Specimen`, `Block`, `Slide`) instead of the shared `sample`. File and DataCite accessions change in the same way (`File`, `Datacite`). Existing accessions are not changed.
+- SD submission IDs are generated in the submission handler. The submission repository no longer generates IDs and rejects a submission without one.
+- `test_is_bp_accession` tests fixed accessions, one rule per case.
+
+### Removed
+
+- The unused Bigpicture Submission accession type. Bigpicture submissions already use the dataset accession as their ID.
+
 ## [2026.11.2] - 2026-11-27
 
 ### Changed
