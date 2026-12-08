@@ -13,6 +13,7 @@ from sqlalchemy import (
     Dialect,
     Enum,
     ForeignKey,
+    Index,
     Integer,
     LargeBinary,
     String,
@@ -37,6 +38,9 @@ OBJECTS_TABLE = "objects"
 FILES_TABLE = "files"
 REGISTRATIONS_TABLE = "registrations"
 DISPATCHES_TABLE = "dispatches"
+
+UNIQUE_INDEX_SUBMISSIONS_SUBMISSION_NAME = "uq_submissions_submission_name"
+UNIQUE_INDEX_OBJECTS_OBJECT_NAME = "uq_objects_object_name"
 
 
 class TypeJSON(TypeDecorator[dict[str, Any]]):
@@ -99,6 +103,9 @@ class SubmissionEntity(Base):
             f"workflow IN ({', '.join(repr(e.value) for e in SubmissionWorkflow)})",
             name="ck_workflow",
         ),
+        # Submission names are unique within a project. The index is also used to find a
+        # project's submissions.
+        Index(UNIQUE_INDEX_SUBMISSIONS_SUBMISSION_NAME, "project_id", "name", unique=True),
     )
 
     submission_id: Mapped[str] = mapped_column(String(128), primary_key=True)
@@ -133,7 +140,8 @@ class SubmissionEntity(Base):
     is_published: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false(), index=True)
     is_ingested: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false(), index=True)
     imported: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
-    published: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Indexed for the sync, which lists the submissions published within a period.
+    published: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     ingested: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
 
     document: Mapped[dict[str, Any]] = mapped_column(MutableDict.as_mutable(TypeJSON), nullable=False)
@@ -167,6 +175,11 @@ class ObjectEntity(Base):
     """Table for submitted metadata objects."""
 
     __tablename__ = OBJECTS_TABLE
+    __table_args__ = (
+        # Object names are unique by object type within a project. The index is also used
+        # to find objects by their name.
+        Index(UNIQUE_INDEX_OBJECTS_OBJECT_NAME, "project_id", "object_type", "name", unique=True),
+    )
 
     object_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     name: Mapped[str] = mapped_column(String, nullable=True)  # User provided name for the object

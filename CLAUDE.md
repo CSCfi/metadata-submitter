@@ -26,8 +26,11 @@ source .venv/bin/activate
 # Integration tests exactly as CI runs them: inside the runner container, with its environment
 docker compose -f docker-compose.yml --env-file tests/integration/.env --profile ci run --build integration-test-runner
 
+# Admin CLI (metadata_backend/scripts/admin.py). Reads the same environment variables as the server.
 # Re-encrypt every stored metadata object with the configured OPENBAO_* key and method
-python -m metadata_backend.scripts.reencrypt_objects
+python -m metadata_backend.scripts.admin reencrypt-objects
+# Move a published and ingested submission to another project (Bigpicture: another owning user)
+python -m metadata_backend.scripts.admin move-submission <submission_id> <target_project_id>
 
 # Run the API server with its database and mock services
 docker compose --profile dev up --build
@@ -222,6 +225,19 @@ reference the submission, which needs `KEY SHARE`, and `FOR UPDATE` would block 
   `tests/unit/api/handlers/test_publish.py`). The lock is tested against Postgres in
   `tests/integration/test_submission_lock.py`.
 
+### Changing a submission's project
+
+A submission's project can be changed only by an operator, with the admin CLI's `move-submission`
+(`SubmissionMoveService`, `database/postgres/services/submission_move.py`). In Bigpicture the
+project is the user who owns the submission (`NbisProjectService`). In every workflow a submission can
+be moved only once it is both published and ingested: until then ingest still uses the project, for
+example as the SDA inbox user. The project is stored in `submissions.project_id`, in the submission
+document's `projectId` (which ingest reads) and in `objects.project_id`, and all three are changed in
+one transaction under the submission lock. Submission names are unique within a project, and object
+names by type within a project (unique indexes `uq_submissions_submission_name` and
+`uq_objects_object_name`), so the move is refused at the first name the new project
+already uses. The submission API itself still refuses to change `projectId`.
+
 ### Encryption
 
 Stored metadata objects are encrypted with OpenBao (`api/services/openbao.py`) when `OPENBAO_URL`
@@ -231,6 +247,9 @@ create the service through it, so neither writes objects unencrypted there. It r
 migration enforces this only when run with `DEPLOYMENT=NBIS`; the server always has it set.
 An NBIS unit-test app needs `tests/unit/patches/openbao_service.py:patch_create_openbao_service`, which replaces OpenBao with `tests/unit/openbao.py:MockOpenBaoService`. OpenBao authenticates with exactly one of `OPENBAO_TOKEN` and `OPENBAO_KUBERNETES_ROLE`.
 Files uploaded to the NBIS inbox are Crypt4GH-encrypted (`api/services/crypt.py`).
+
+`admin reencrypt-objects` requires `OPENBAO_URL` in every deployment, so that it never stores an
+object unencrypted.
 
 GitLab rejects any pushed file ending in `.key` or `.pem`, so test keys are named `*_private.txt`.
 
