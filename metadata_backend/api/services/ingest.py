@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ...api.exceptions import ServiceHandlerSystemException, SystemException
 from ...conf.admin import admin_config
-from ...database.postgres.repository import _session_context
+from ...database.postgres.repository import transaction
 from ...database.postgres.services.dispatch import DispatchKey, is_due
 from ...helpers.logger import LOG
 from ..handlers.restapi import RESTAPIServiceHandlers, RESTAPIServices
@@ -653,11 +653,5 @@ class SDAIngestService(IngestService):
 
     async def _with_session[T](self, action: Callable[[], Awaitable[T]]) -> T:
         """Open a new database session and run action inside a transaction."""
-        session_factory = self._session_factory_provider()
-        async with session_factory() as db_session:
-            token = _session_context.set(db_session)
-            try:
-                async with db_session.begin():
-                    return await action()
-            finally:
-                _session_context.reset(token)
+        async with transaction(self._session_factory_provider()):
+            return await action()

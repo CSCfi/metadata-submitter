@@ -2,8 +2,10 @@
 
 from typing import AsyncIterator, Callable, Sequence
 
-from sqlalchemy import and_, case, delete, func, select
+from sqlalchemy import and_, case, delete, func, select, update
+from sqlalchemy.orm import aliased
 
+from metadata_backend.api.exceptions import UserException
 from metadata_backend.api.models.submission import SubmissionWorkflow
 from metadata_backend.api.services.accession import generate_accession
 
@@ -139,6 +141,58 @@ class ObjectRepository:
 
         result = await session().execute(stmt)
         return result.scalar_one()
+
+    async def check_object_name_conflict(self, submission_id: str, target_project_id: str) -> None:
+        """
+        Check that no metadata object name of the submission is already used in the target project.
+
+        Checked before a submission is moved to the target project.
+
+        Args:
+            submission_id: the submission to be moved.
+            target_project_id: the project where the submission is moved.
+
+        Raises:
+            UserException: If an object of the target project has the type and name of one of the
+                submission's objects.
+        """
+        # The same table is used twice: the submission's objects, and the target project's objects.
+        target_object = aliased(ObjectEntity)
+        name_in_target = (
+            select(target_object.object_id)
+            .where(
+                target_object.project_id == target_project_id,
+                target_object.object_type == ObjectEntity.object_type,
+                target_object.name == ObjectEntity.name,
+            )
+            .exists()
+        )
+        stmt = (
+            select(ObjectEntity.object_type, ObjectEntity.name)
+            .where(and_(ObjectEntity.submission_id == submission_id, ObjectEntity.name.is_not(None), name_in_target))
+            # Unordered and stops at the first conflict found.
+            .limit(1)
+        )
+        row = (await session().execute(stmt)).first()
+        if row is not None:
+            raise UserException(
+                f"Metadata object {row.object_type} '{row.name}' already exists in project '{target_project_id}'."
+            )
+
+    async def update_project(self, submission_id: str, project_id: str) -> int:
+        """
+        Change the project of every metadata object of the submission.
+
+        Args:
+            submission_id: the submission id.
+            project_id: the new project id.
+
+        Returns:
+            The number of metadata objects changed.
+        """
+        stmt = update(ObjectEntity).where(ObjectEntity.submission_id == submission_id).values(project_id=project_id)
+        result = await session().execute(stmt)
+        return int(result.rowcount)  # type: ignore[attr-defined]
 
     async def update_object(
         self, object_id: str, update_callback: Callable[[ObjectEntity], None]

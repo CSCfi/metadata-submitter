@@ -223,6 +223,23 @@ def session() -> AsyncSession:
 
 
 @asynccontextmanager
+async def transaction(session_factory: SessionFactory) -> AsyncIterator[None]:
+    """
+    Run the block in a new transaction that the repositories use, committed when the block exits.
+
+    For code that runs outside a request, such as the admin CLI and the background ingest scanner.
+    The transaction is rolled back if the block raises.
+    """
+    async with session_factory() as _session:
+        token = _session_context.set(_session)
+        try:
+            async with _session.begin():
+                yield
+        finally:
+            _session_context.reset(token)
+
+
+@asynccontextmanager
 async def committed_session() -> AsyncIterator[None]:
     """
     Run the block in a new transaction that is committed when the block exits.
