@@ -9,6 +9,13 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 
 ### Changed
 
+- (admins) An audit record written before authentication, for example when a request fails before it is authenticated, has no `user_id` field instead of `user_id` null.
+- (admins) The NBIS deployment requires `OPENBAO_URL`. The server does not start without it, and neither does a database upgrade that still has to run migration `20260917_01`.
+- (users) Every path under `/sync` requires a valid sync token, so an unknown path, or `/sync` without `SYNC_CLIENTS`, returns 401 instead of 404.
+- An NBIS unit-test app needs `patch_create_openbao_service`, which replaces OpenBao with `MockOpenBaoService`.
+- `verify_authorization` is renamed `verify_user`, and the sync token tests move from `test_dependencies.py` to `test_middlewares.py`.
+- The audit, session and authentication middlewares match `/v1` and `/sync` as whole path segments (`is_path_under`).
+- `AuthMiddleware` is an abstract base class of `UserAuthMiddleware` (`/v1`) and `SyncAuthMiddleware` (`/sync`), which replaces the `verify_sync` router dependency.
 - (admins) The `DISCOVERY_URL` example uses `datasets.bigpicture.eu`.
 - (users) Imported dataset accessions must have the format `{BP_CENTER_ID}-Dataset-xxxxxx-xxxxxx`, the format of datasets that have already been released.
 - (users) Bigpicture accessions use the object type in PascalCase, for example `aa-Image-acbdef-ghjkmn` or `aa-BiologicalBeing-acbdef-ghjkmn`. Each sample type has its own type (`BiologicalBeing`, `Case`, `Specimen`, `Block`, `Slide`) instead of the shared `sample`. File and DataCite accessions change in the same way (`File`, `Datacite`). Existing accessions are not changed.
@@ -18,6 +25,10 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 ### Removed
 
 - The unused Bigpicture Submission accession type. Bigpicture submissions already use the dataset accession as their ID.
+
+### Added
+
+- (admins) `/sync` requests are written to the audit log. Their records name the verified sync token's issuer in a `sync_client` field instead of `user_id`.
 
 ## [2026.11.2] - 2026-11-27
 
