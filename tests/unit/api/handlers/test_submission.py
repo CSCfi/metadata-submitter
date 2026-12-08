@@ -8,7 +8,7 @@ import pytest
 
 from metadata_backend.api.handlers.submission import SubmissionAPIHandler
 from metadata_backend.conf.deployment import deployment_config
-from tests.unit.patches.user import patch_get_user_projects, patch_verify_authorization, patch_verify_user_project
+from tests.unit.patches.user import patch_get_user_projects, patch_verify_user, patch_verify_user_project
 from tests.utils import sd_submission_dict
 
 from .common import get_submission, sd_submission
@@ -43,7 +43,7 @@ async def test_post_get_delete_submission(csc_client):
 
     with (
         patch_verify_user_project,
-        patch_verify_authorization,
+        patch_verify_user,
     ):
         response = csc_client.delete(f"{api_prefix_v1}/submissions/{submission_id}")
         assert response.status_code == 204
@@ -52,7 +52,7 @@ async def test_post_get_delete_submission(csc_client):
 
     with (
         patch_get_user_projects,
-        patch_verify_authorization,
+        patch_verify_user,
     ):
         response = csc_client.get(f"{api_prefix_v1}/submissions/{submission_id}")
         assert response.status_code == 404
@@ -67,7 +67,7 @@ async def test_get_submission_in_other_project_is_not_found(csc_client):
     submission_id = await sd_submission(csc_client, name=name, project_id=other_project_id)
 
     # The user is affiliated only with the mock project.
-    with patch_get_user_projects, patch_verify_authorization:
+    with patch_get_user_projects, patch_verify_user:
         unknown = csc_client.get(f"{api_prefix_v1}/submissions/unknown-{uuid.uuid4()}").json()
         for request in (csc_client.get, csc_client.delete):
             response = request(f"{api_prefix_v1}/submissions/{submission_id}")
@@ -101,7 +101,7 @@ async def test_post_submission_fails_with_missing_fields(csc_client):
 
     async def assert_missing_field(field: str):
         _data = {k: v for k, v in data.items() if k != field}
-        with patch_verify_authorization:
+        with patch_verify_user:
             response = csc_client.post(f"{api_prefix_v1}/submissions", json=_data)
             assert response.status_code == 400
 
@@ -113,7 +113,7 @@ async def test_post_submission_fails_with_missing_fields(csc_client):
 async def test_post_submission_fails_with_empty_body(csc_client):
     """Test that submission creation fails when no data in request."""
     api_prefix_v1 = deployment_config().API_PREFIX_V1
-    with patch_verify_authorization:
+    with patch_verify_user:
         response = csc_client.post(f"{api_prefix_v1}/submissions")
         result = response.json()
         assert result == {
@@ -144,7 +144,7 @@ async def test_post_submission_fails_with_duplicate_name(csc_client):
 
     with (
         patch_verify_user_project,
-        patch_verify_authorization,
+        patch_verify_user,
     ):
         response = csc_client.post(f"{api_prefix_v1}/submissions", json=data)
         json_resp = response.json()
@@ -173,7 +173,7 @@ async def test_get_submissions(csc_client):
 
     with (
         patch_verify_user_project,
-        patch_verify_authorization,
+        patch_verify_user,
     ):
         response = csc_client.get(f"{api_prefix_v1}/submissions?projectId={project_id}")
         assert response.status_code == 200
@@ -233,7 +233,7 @@ async def test_get_submissions_by_name(csc_client):
 
     with (
         patch_verify_user_project,
-        patch_verify_authorization,
+        patch_verify_user,
     ):
         response = csc_client.get(f"{api_prefix_v1}/submissions?projectId={project_id}&name=name")
         assert response.status_code == 200
@@ -258,7 +258,7 @@ async def test_get_submissions_by_created(csc_client):
 
     with (
         patch_verify_user_project,
-        patch_verify_authorization,
+        patch_verify_user,
     ):
 
         async def get_submissions(created_start, created_end):
@@ -313,7 +313,7 @@ async def test_get_submissions_by_modified(csc_client):
 
     with (
         patch_verify_user_project,
-        patch_verify_authorization,
+        patch_verify_user,
     ):
 
         async def get_submissions(modified_start, modified_end):
@@ -358,7 +358,7 @@ async def test_get_submissions_with_no_submissions(csc_client):
     api_prefix_v1 = deployment_config().API_PREFIX_V1
     with (
         patch_verify_user_project,
-        patch_verify_authorization,
+        patch_verify_user,
     ):
         project_id = f"project_{uuid.uuid4()}"
 
@@ -381,7 +381,7 @@ async def test_get_submissions_invalid_parameters(csc_client):
     api_prefix_v1 = deployment_config().API_PREFIX_V1
     with (
         patch_verify_user_project,
-        patch_verify_authorization,
+        patch_verify_user,
     ):
         response = csc_client.get(f"{api_prefix_v1}/submissions?page=invalid&projectId=1000")
         assert response.status_code == 400
@@ -443,7 +443,7 @@ async def test_patch_submission(csc_client):
     data = {"title": new_title}
     with (
         patch_verify_user_project,
-        patch_verify_authorization,
+        patch_verify_user,
     ):
         response = csc_client.patch(f"{api_prefix_v1}/submissions/{submission_id}", json=data)
         assert response.status_code == 200
@@ -460,7 +460,7 @@ async def test_patch_submission(csc_client):
     data = {"description": new_description}
     with (
         patch_verify_user_project,
-        patch_verify_authorization,
+        patch_verify_user,
     ):
         response = csc_client.patch(f"{api_prefix_v1}/submissions/{submission_id}", json=data)
         assert response.status_code == 200

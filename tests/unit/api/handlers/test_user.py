@@ -9,7 +9,7 @@ from starlette import status
 from metadata_backend.api.models.models import Project, User
 from metadata_backend.api.services.project import CscProjectService
 from metadata_backend.conf.deployment import deployment_config
-from tests.unit.patches.user import MOCK_PROJECT_ID, MOCK_USER_ID, MOCK_USER_NAME, patch_verify_authorization
+from tests.unit.patches.user import MOCK_PROJECT_ID, MOCK_USER_ID, MOCK_USER_NAME, patch_verify_user
 
 
 async def test_get_user_csc(csc_client) -> None:
@@ -24,7 +24,7 @@ async def test_get_user_csc(csc_client) -> None:
     mock_connection.entries = [mock_entry]
 
     with (
-        patch_verify_authorization,
+        patch_verify_user,
         patch.dict(
             os.environ,
             {
@@ -46,7 +46,7 @@ async def test_get_user_csc(csc_client) -> None:
 
 async def test_get_user_nbis(nbis_client) -> None:
     api_prefix_v1 = deployment_config().API_PREFIX_V1
-    with patch_verify_authorization:
+    with patch_verify_user:
         response = nbis_client.get(f"{api_prefix_v1}/users")
         assert response.status_code == status.HTTP_200_OK
 

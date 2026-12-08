@@ -35,6 +35,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from starlette import status
 from yarl import URL
 
+from ...conf.deployment import deployment_config
 from ...conf.openbao import DIRECT, OpenBaoConfig, openbao_config
 from ...helpers.logger import LOG
 from ...services.service_handler import ServiceHandler
@@ -81,6 +82,25 @@ def is_encrypted(data: bytes) -> bool:
     """
 
     return data.startswith(SD_SUBMIT_MAGIC)
+
+
+def create_openbao_service() -> "OpenBaoService | None":
+    """
+    Create the OpenBao service that encrypts metadata objects, if OPENBAO_URL is defined.
+
+    A deployment that requires encryption fails without OPENBAO_URL.
+
+    :returns: The OpenBao service, or None if metadata objects are not encrypted.
+    :raises SystemException: If the deployment requires encryption and OPENBAO_URL is not defined.
+    """
+
+    if openbao_config().OPENBAO_URL:
+        return OpenBaoService()
+
+    deployment = deployment_config().DEPLOYMENT
+    if deployment.requires_object_encryption:
+        raise SystemException(f"OPENBAO_URL is required in {deployment} deployment to encrypt metadata objects.")
+    return None
 
 
 class OpenBaoService(ServiceHandler):

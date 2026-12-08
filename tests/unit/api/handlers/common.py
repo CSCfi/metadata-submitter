@@ -7,7 +7,7 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from metadata_backend.conf.deployment import deployment_config
-from tests.unit.patches.user import patch_verify_authorization, patch_verify_user_project
+from tests.unit.patches.user import patch_verify_user, patch_verify_user_project
 
 SUBMISSION_METADATA = {
     "publicationYear": date.today().year,
@@ -54,7 +54,7 @@ async def sd_submission(
         project_id = f"project_{uuid.uuid4()}"
 
     with (
-        patch_verify_authorization,
+        patch_verify_user,
         patch_verify_user_project,
     ):
         if not is_submission:
@@ -84,7 +84,7 @@ async def get_submission(client: TestClient, submission_id: str) -> dict[str, An
     """Get a submission."""
     with (
         patch_verify_user_project,
-        patch_verify_authorization,
+        patch_verify_user,
     ):
         response = client.get(f"{deployment_config().API_PREFIX_V1}/submissions/{submission_id}")
         response.raise_for_status()

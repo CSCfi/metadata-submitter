@@ -42,7 +42,7 @@ from metadata_backend.database.postgres.services.submission import PublishedSubm
 from metadata_backend.server import create_app
 from metadata_backend.services.rems_service import RemsServiceHandler
 from tests.unit.database.postgres.helpers import create_object_entity, create_submission_entity
-from tests.unit.patches.user import patch_verify_authorization, patch_verify_user_project
+from tests.unit.patches.user import patch_verify_user, patch_verify_user_project
 
 from ...conftest import TEST_DISCOVERY_URL, set_deployment_env
 from ...patches.datacite_service import (
@@ -57,6 +57,7 @@ from ...patches.metax_service import (
     patch_metax_update_dataset_title_and_description,
     patch_metax_validate_dataset_metadata,
 )
+from ...patches.openbao_service import patch_create_openbao_service
 from ...patches.pid_service import (
     patch_pid_create_draft_doi,
     patch_pid_publish,
@@ -152,7 +153,7 @@ def _patch_bp_publish(doi: str = "10.1/test") -> Iterator[SimpleNamespace]:
     """Patch every external call made when publishing a BP submission.
 
     - ProjectService.verify_user_project: accept any project id.
-    - middlewares.verify_authorization: accept any user bearer token.
+    - middlewares.verify_user: accept any user bearer token.
     - generate_bp_metadata_xmls: generate no metadata XMLs to validate before registration.
     - upload_bp_metadata_xmls: upload no metadata XMLs to the SDA inbox.
     - S3InboxSDAService.find_missing_files: no submission file is missing from the SDA inbox.
@@ -170,7 +171,7 @@ def _patch_bp_publish(doi: str = "10.1/test") -> Iterator[SimpleNamespace]:
     """
     with (
         patch_verify_user_project,
-        patch_verify_authorization,
+        patch_verify_user,
         patch(
             "metadata_backend.api.services.workflow.generate_bp_metadata_xmls", new=AsyncMock(return_value={})
         ) as generate_bp_metadata,
@@ -218,7 +219,7 @@ async def test_publish_submission_sd(csc_client, submission_repository, file_rep
     doi = f"{doi_part1}/{doi_part2}"
 
     # Test publishing fails when submission has no bucket.
-    with patch_verify_user_project, patch_verify_authorization:
+    with patch_verify_user_project, patch_verify_user:
         # Create submission without bucket.
         submission_entity = create_submission_entity()
         submission_id = await submission_repository.add_submission(submission_entity)
@@ -232,7 +233,7 @@ async def test_publish_submission_sd(csc_client, submission_repository, file_rep
 
     with (
         patch_verify_user_project,
-        patch_verify_authorization,
+        patch_verify_user,
         patch(
             "metadata_backend.api.services.workflow.upload_bp_metadata_xmls",
             new_callable=AsyncMock,
@@ -481,7 +482,7 @@ async def test_publish_submission_of_other_workflow(request, submission_reposito
 
     with (
         patch_verify_user_project,
-        patch_verify_authorization,
+        patch_verify_user,
         patch("metadata_backend.api.handlers.publish.workflow_profile") as mock_workflow_profile,
     ):
         response = _publish(client, submission_id, no_files=no_files)
@@ -502,7 +503,7 @@ async def test_publish_submission_lock(csc_client, submission_repository):
     calls.check_not_published.side_effect = PublishedSubmissionUserException(submission_id)
     with (
         patch_verify_user_project,
-        patch_verify_authorization,
+        patch_verify_user,
         patch.object(SubmissionAPIHandler, "check_submission_modifiable", new=calls.check_submission_modifiable),
         patch.object(SubmissionService, "lock_submission", new=calls.lock_submission),
         patch.object(SubmissionService, "check_not_published", new=calls.check_not_published),
@@ -875,6 +876,8 @@ async def _transactional_client(
     """
     monkeypatch.setenv("DATABASE_URL", get_sqllite_db_url(str(tmp_path / "publish.db")))
     set_deployment_env(monkeypatch, deployment)
+    if deployment.requires_object_encryption:
+        patch_create_openbao_service(monkeypatch)
 
     engine = await create_engine()
     token = _session_context.set(None)
@@ -919,7 +922,7 @@ def _patch_sd_publish(doi: str = "10.1/test") -> Iterator[SimpleNamespace]:
     """
     with (
         patch_verify_user_project,
-        patch_verify_authorization,
+        patch_verify_user,
         patch_pid_create_draft_doi(doi) as pid_create_draft_doi,
         patch_pid_publish() as pid_publish,
         patch_metax_create_draft_dataset("metax_id") as metax_create_draft_dataset,

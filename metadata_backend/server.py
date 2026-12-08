@@ -6,7 +6,7 @@ from enum import Enum
 from typing import Any, AsyncGenerator, Final, override
 
 import uvicorn
-from fastapi import APIRouter, Depends, FastAPI, status
+from fastapi import APIRouter, FastAPI, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -16,7 +16,6 @@ from starlette.responses import Response
 from starlette.types import ASGIApp
 
 from . import __version__
-from .api.dependencies import verify_sync
 from .api.errors import ERRORS_DESCRIPTION, add_error_responses, register_exception_handlers
 from .api.handlers.auth import AuthAPIHandler
 from .api.handlers.files import FilesAPIHandler
@@ -29,15 +28,14 @@ from .api.handlers.restapi import RESTAPIServiceHandlers, RESTAPIServices
 from .api.handlers.submission import SubmissionAPIHandler
 from .api.handlers.sync import SyncAPIHandler
 from .api.handlers.user import UserAPIHandler
-from .api.middlewares import AuditMiddleware, AuthMiddleware, add_middlewares
+from .api.middlewares import AuditMiddleware, add_auth_middlewares, add_middlewares
 from .api.models.app import app_state
 from .api.models.submission import PaginatedSubmissions
 from .api.services.auth import AuthService
 from .api.services.ingest import SDAIngestService
-from .api.services.openbao import OpenBaoService
+from .api.services.openbao import create_openbao_service
 from .conf.database import database_config
 from .conf.deployment import deployment_config
-from .conf.openbao import openbao_config
 from .conf.sync import sync_config
 from .database.postgres.repositories.api_key import ApiKeyRepository
 from .database.postgres.repositories.dispatch import DispatchRepository
@@ -165,7 +163,7 @@ def create_app(session: AsyncSession | None = None) -> ASGIApp:
     register_exception_handlers(app)
 
     # Create the encryption service.
-    openbao_service = OpenBaoService() if openbao_config().OPENBAO_URL else None
+    openbao_service = create_openbao_service()
     app.state.openbao_service = openbao_service
 
     # Create database repositories.
@@ -387,9 +385,8 @@ def create_app(session: AsyncSession | None = None) -> ASGIApp:
         _sync = SyncAPIHandler(services, handlers, deployment_services.sync_provider)
         sync_router = APIRouter(
             prefix=config.API_PREFIX_SYNC,
+            # /sync endpoints require a token verified with a SYNC_CLIENTS public key (SyncAuthMiddleware).
             tags=["Sync"],
-            # /sync endpoints require a token verified with a SYNC_CLIENTS public key.
-            dependencies=[Depends(verify_sync)],
         )
         sync_router.add_api_route("", _sync.list_published_submissions, methods=GET)
         if deployment_services.sync_provider:
@@ -484,7 +481,7 @@ def create_app(session: AsyncSession | None = None) -> ASGIApp:
     # before any FastAPI/Starlette route is processed.
     if session:
         # The session is managed by the caller.
-        return AuditMiddleware(AuthMiddleware(app, auth_service))
+        return AuditMiddleware(add_auth_middlewares(app, auth_service))
     return add_middlewares(app, auth_service, _session_context)
 
 

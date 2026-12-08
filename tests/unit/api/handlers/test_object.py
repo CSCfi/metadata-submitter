@@ -72,7 +72,7 @@ from metadata_backend.database.postgres.services.file import FileService
 from tests.unit.patches.user import (
     MOCK_PROJECT_ID,
     patch_get_user_projects,
-    patch_verify_authorization,
+    patch_verify_user,
     patch_verify_user_project,
 )
 from tests.utils import (
@@ -113,7 +113,7 @@ async def test_submission_sd_invalid_json_rejected(csc_client):
     api_prefix_v1 = deployment_config().API_PREFIX_V1
     project_id = MOCK_PROJECT_ID
 
-    with patch_verify_user_project, patch_verify_authorization:
+    with patch_verify_user_project, patch_verify_user:
         response = csc_client.post(
             f"{api_prefix_v1}/submit?projectId={project_id}", files=prepare_file_data_sd(io.BytesIO(b"{"))
         )
@@ -151,7 +151,7 @@ async def test_submission_sd(csc_client):
 
     file_data = prepare_file_data_sd(submission_dict)
 
-    with patch_verify_user_project, patch_verify_authorization:
+    with patch_verify_user_project, patch_verify_user:
         # Check that submission does not exists.
         response = csc_client.head(f"{api_prefix_v1}/submit/{submission_name}?projectId={project_id}")
         assert response.status_code == 404
@@ -296,7 +296,7 @@ async def test_submission_bp_v2(nbis_client):
             if is_datacite:
                 object_types[DATACITE_OBJECT_TYPE] = None  # DataCite does not have an object name.
 
-            with patch_get_user_projects, patch_verify_user_project, patch_verify_authorization:
+            with patch_get_user_projects, patch_verify_user_project, patch_verify_user:
                 # Check that submission does not exists.
                 response = nbis_client.head(f"{api_prefix_v1}/submit/{submission_name}")
                 assert response.status_code == 404
@@ -557,7 +557,7 @@ async def test_submission_bp_v3(nbis_client):
             if is_datacite:
                 object_types[DATACITE_OBJECT_TYPE] = None  # DataCite does not have an object name.
 
-            with patch_get_user_projects, patch_verify_user_project, patch_verify_authorization:
+            with patch_get_user_projects, patch_verify_user_project, patch_verify_user:
                 # Check that submission does not exists.
                 response = nbis_client.head(f"{api_prefix_v1}/submit/{submission_name}")
                 assert response.status_code == 404
@@ -843,7 +843,7 @@ async def test_submission_bp_v3_rejects_unknown_parent_annotation(nbis_client):
         is_datacite=False, version=BigpictureVersion.V3_0, processor_callback=processor_callback
     )
 
-    with patch_get_user_projects, patch_verify_user_project, patch_verify_authorization:
+    with patch_get_user_projects, patch_verify_user_project, patch_verify_user:
         response = nbis_client.post(f"{api_prefix_v1}/submit", files=prepare_file_data_bp(files))
         assert response.status_code == 400
         assert response.json()["errors"] == [f"Unknown '{BP_ANNOTATION_SCHEMA}' metadata object 'unknown' reference"]
@@ -864,7 +864,7 @@ async def test_submission_bp_update_metadata_version(nbis_client, version, updat
 
     object_names, files = bp_submission_documents(is_datacite=False, version=version)
 
-    with patch_get_user_projects, patch_verify_user_project, patch_verify_authorization:
+    with patch_get_user_projects, patch_verify_user_project, patch_verify_user:
         response = nbis_client.post(f"{api_prefix_v1}/submit", files=prepare_file_data_bp(files))
         assert response.status_code == 200, response.text
         submission_id = response.json()["submissionId"]
@@ -895,7 +895,7 @@ async def test_submission_bp_duplicate_dataset_alias_rejected(nbis_client):
     object_names, files = bp_submission_documents(is_datacite=False)
     dataset_alias = object_names[BP_DATASET_SCHEMA][BP_DATASET_OBJECT_TYPE]["1"]
 
-    with patch_get_user_projects, patch_verify_user_project, patch_verify_authorization:
+    with patch_get_user_projects, patch_verify_user_project, patch_verify_user:
         # Create the first submission.
         response = nbis_client.post(f"{api_prefix_v1}/submit", files=prepare_file_data_bp(files))
         assert response.status_code == 200
@@ -922,7 +922,7 @@ async def test_submission_bp_update_deletes_removed_object(nbis_client):
         objects = await list_metadata_objects(nbis_client, None, False, submission_id)
         return sorted(obj.objectType for obj in objects if obj.name == alias)
 
-    with patch_get_user_projects, patch_verify_user_project, patch_verify_authorization:
+    with patch_get_user_projects, patch_verify_user_project, patch_verify_user:
         # 1. Create a submission where image "2" and observer "1" of the test XMLs have the same alias.
         #    The other objects are given unique aliases.
         object_names, files = bp_submission_documents(
@@ -966,7 +966,7 @@ async def test_submission_bp_update_datacite_object(nbis_client):
         response = nbis_client.patch(f"{api_prefix_v1}/submit/{submission_id}", files=prepare_file_data_bp(files))
         assert response.status_code == 200, response.text
 
-    with patch_get_user_projects, patch_verify_user_project, patch_verify_authorization:
+    with patch_get_user_projects, patch_verify_user_project, patch_verify_user:
         # 1. Create a submission with datacite.xml.
         object_names, files = bp_submission_documents(is_datacite=True)
         response = nbis_client.post(f"{api_prefix_v1}/submit", files=prepare_file_data_bp(files))
@@ -1006,7 +1006,7 @@ async def test_submission_bp_user_error(nbis_client):
             "Premature end of data in tag POLICY line 1, line 1, column 9 (<string>, line 1)"
         ]
 
-    with patch_get_user_projects, patch_verify_user_project, patch_verify_authorization:
+    with patch_get_user_projects, patch_verify_user_project, patch_verify_user:
         _assert_user_error(nbis_client.post(f"{api_prefix_v1}/submit", files=_files(invalid=True)))
 
         response = nbis_client.post(f"{api_prefix_v1}/submit", files=_files(invalid=False))
@@ -1026,7 +1026,7 @@ async def test_submission_bp_unknown_reference_rejected(nbis_client):
 
     _, files = bp_submission_documents(is_datacite=False, processor_callback=processor_callback)
 
-    with patch_get_user_projects, patch_verify_user_project, patch_verify_authorization:
+    with patch_get_user_projects, patch_verify_user_project, patch_verify_user:
         response = nbis_client.post(f"{api_prefix_v1}/submit", files=prepare_file_data_bp(files))
         assert response.status_code == 400
         problem_json = response.json()
@@ -1045,7 +1045,7 @@ async def test_submission_bp_database_error_not_disclosed(nbis_client):
     with (
         patch_get_user_projects,
         patch_verify_user_project,
-        patch_verify_authorization,
+        patch_verify_user,
         patch.object(FileService, "add_file", new=AsyncMock(side_effect=error)),
     ):
         response = nbis_client.post(f"{api_prefix_v1}/submit", files=prepare_file_data_bp(files))
@@ -1067,7 +1067,7 @@ async def test_submission_bp_value_error(nbis_client):
     with (
         patch_get_user_projects,
         patch_verify_user_project,
-        patch_verify_authorization,
+        patch_verify_user,
         patch.object(BigpictureObjectSubmissionService, "prepare_files", side_effect=ValueError("value error")),
     ):
         response = nbis_client.post(f"{api_prefix_v1}/submit", files=prepare_file_data_bp(files))
@@ -1088,7 +1088,7 @@ async def test_get_submission_by_id_or_name(nbis_client):
     submission_name = object_names[BP_DATASET_SCHEMA][BP_DATASET_OBJECT_TYPE]["1"]
     file_data = prepare_file_data_bp(files)
 
-    with patch_get_user_projects, patch_verify_user_project, patch_verify_authorization:
+    with patch_get_user_projects, patch_verify_user_project, patch_verify_user:
         # Create the submission in the (mocked) default project.
         response = nbis_client.post(f"{api_prefix_v1}/submit", files=file_data)
         assert response.status_code == 200
@@ -1132,7 +1132,7 @@ async def test_missing_object_type_submission_bp(nbis_client):
         # Remove the XML carrying the mandatory object types.
         del files[file]
         file_data = prepare_file_data_bp(files)
-        with patch_get_user_projects, patch_verify_user_project, patch_verify_authorization:
+        with patch_get_user_projects, patch_verify_user_project, patch_verify_user:
             # Test create submission.
             response = nbis_client.post(f"{api_prefix_v1}/submit", files=file_data)
             assert response.status_code == 400
@@ -1164,7 +1164,7 @@ async def test_missing_landing_page_clinical_submission_bp(nbis_client, version)
     del files["landing_page.xml"]
 
     file_data = prepare_file_data_bp(files)
-    with patch_get_user_projects, patch_verify_user_project, patch_verify_authorization:
+    with patch_get_user_projects, patch_verify_user_project, patch_verify_user:
         response = nbis_client.post(f"{api_prefix_v1}/submit", files=file_data)
         assert response.status_code == 400
         problem_json = response.json()
@@ -1192,7 +1192,7 @@ async def test_mandatory_constraint_7_submission_bp(nbis_client, version):
     _, files = bp_submission_documents(is_datacite=is_datacite, processor_callback=processor_callback, version=version)
 
     file_data = prepare_file_data_bp(files)
-    with patch_get_user_projects, patch_verify_user_project, patch_verify_authorization:
+    with patch_get_user_projects, patch_verify_user_project, patch_verify_user:
         # Test create submission.
         response = nbis_client.post(f"{api_prefix_v1}/submit", files=file_data)
         assert response.status_code == 400
@@ -1492,7 +1492,7 @@ async def test_get_objects_sd(csc_client, path, query, message):
     api_prefix_v1 = deployment_config().API_PREFIX_V1
     project_id = MOCK_PROJECT_ID
 
-    with patch_verify_user_project, patch_verify_authorization:
+    with patch_verify_user_project, patch_verify_user:
         response = csc_client.post(
             f"{api_prefix_v1}/submit?projectId={project_id}", files=prepare_file_data_sd(sd_submission_dict())
         )
@@ -1513,7 +1513,7 @@ async def test_get_objects_bp_unknown_type(nbis_client, path):
     api_prefix_v1 = deployment_config().API_PREFIX_V1
     _, files = bp_submission_documents(is_datacite=False)
 
-    with patch_get_user_projects, patch_verify_user_project, patch_verify_authorization:
+    with patch_get_user_projects, patch_verify_user_project, patch_verify_user:
         response = nbis_client.post(f"{api_prefix_v1}/submit", files=prepare_file_data_bp(files))
         assert response.status_code == 200
         submission_id = Submission.model_validate(response.json()).submissionId

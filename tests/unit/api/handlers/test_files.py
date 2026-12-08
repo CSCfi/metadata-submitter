@@ -9,7 +9,7 @@ from tests.unit.patches.keystone_service import (
     patch_keystone_get_ec2,
     patch_keystone_get_project_entry,
 )
-from tests.unit.patches.user import patch_verify_authorization, patch_verify_user_project
+from tests.unit.patches.user import patch_verify_user, patch_verify_user_project
 
 
 async def test_get_project_buckets(csc_client) -> None:
@@ -19,7 +19,7 @@ async def test_get_project_buckets(csc_client) -> None:
     project_id = "PRJ123"
 
     with (
-        patch_verify_authorization,
+        patch_verify_user,
         patch_verify_user_project,
         patch_keystone_get_project_entry,
         patch_keystone_get_ec2,
@@ -61,7 +61,7 @@ async def test_get_files_in_bucket(csc_client) -> None:
     file2 = FileProviderService.File(path="S3://bucket1/file2.txt", bytes=101)
 
     with (
-        patch_verify_authorization,
+        patch_verify_user,
         patch_verify_user_project,
         patch(
             "metadata_backend.api.services.file.S3AllasFileProviderService._verify_bucket_policy",
@@ -72,7 +72,7 @@ async def test_get_files_in_bucket(csc_client) -> None:
         assert response.status_code == 403
 
     with (
-        patch_verify_authorization,
+        patch_verify_user,
         patch_verify_user_project,
         patch(
             "metadata_backend.api.services.file.FileProviderService.list_files_in_bucket",
@@ -96,7 +96,7 @@ async def test_grant_access_to_bucket(csc_client) -> None:
     bucket_name = "bucket1"
 
     with (
-        patch_verify_authorization,
+        patch_verify_user,
         patch_verify_user_project,
         patch_keystone_get_project_entry,
         patch_keystone_get_ec2,
@@ -125,7 +125,7 @@ async def test_check_bucket_access(csc_client) -> None:
     bucket_name = "bucket1"
 
     with (
-        patch_verify_authorization,
+        patch_verify_user,
         patch_verify_user_project,
         patch(
             "metadata_backend.api.services.file.FileProviderService.verify_bucket_policy",
@@ -136,7 +136,7 @@ async def test_check_bucket_access(csc_client) -> None:
         assert response.status_code == 200
 
     with (
-        patch_verify_authorization,
+        patch_verify_user,
         patch_verify_user_project,
         patch(
             "metadata_backend.api.services.file.FileProviderService.verify_bucket_policy",
@@ -154,7 +154,7 @@ async def test_buckets_not_available_nbis(nbis_client) -> None:
     project_id = "PRJ123"
     bucket_name = "bucket1"
 
-    with patch_verify_authorization:
+    with patch_verify_user:
         assert nbis_client.get(f"{api_prefix_v1}/buckets?projectId={project_id}").status_code == 404
         assert nbis_client.get(f"{api_prefix_v1}/buckets/{bucket_name}/files?projectId={project_id}").status_code == 404
         assert nbis_client.put(f"{api_prefix_v1}/buckets/{bucket_name}?projectId={project_id}").status_code == 404

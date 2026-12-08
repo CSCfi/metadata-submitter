@@ -7,8 +7,8 @@ MOCK_PROJECT_ID = "1001"
 MOCK_USER_ID = "mock-userid"
 MOCK_USER_NAME = "mock-username"
 
-patch_verify_authorization = patch(
-    "metadata_backend.api.middlewares.verify_authorization",
+patch_verify_user = patch(
+    "metadata_backend.api.middlewares.verify_user",
     new=AsyncMock(return_value=User(user_id=MOCK_USER_ID, user_name=MOCK_USER_NAME)),
 )
 

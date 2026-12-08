@@ -6,7 +6,7 @@ from starlette import status
 
 from metadata_backend.api.services.auth import ApiKey
 from metadata_backend.conf.deployment import deployment_config
-from tests.unit.patches.user import patch_verify_authorization, patch_verify_user_project
+from tests.unit.patches.user import patch_verify_user, patch_verify_user_project
 
 
 async def test_create_get_delete_api_key(csc_client) -> None:
@@ -14,7 +14,7 @@ async def test_create_get_delete_api_key(csc_client) -> None:
     api_prefix_v1 = deployment_config().API_PREFIX_V1
 
     with (
-        patch_verify_authorization,
+        patch_verify_user,
         patch_verify_user_project,
     ):
         key_id_1 = str(uuid.uuid4())

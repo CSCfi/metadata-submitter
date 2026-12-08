@@ -23,6 +23,11 @@ class Deployment(StrEnum):
             case Deployment.NBIS:
                 return SubmissionWorkflow.BP
 
+    @property
+    def requires_object_encryption(self) -> bool:
+        """Whether the deployment must encrypt the metadata objects it stores in the database."""
+        return self.workflow == SubmissionWorkflow.BP
+
 
 class DeploymentConfig(BaseSettings):
     """Deployment configuration."""

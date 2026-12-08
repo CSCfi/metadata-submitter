@@ -12,7 +12,7 @@ from metadata_backend.api.services.accession import generate_bp_accession_prefix
 from metadata_backend.conf.deployment import deployment_config
 from metadata_backend.services.admin_service import AdminServiceHandler
 from tests.unit.database.postgres.helpers import create_submission_entity
-from tests.unit.patches.user import MOCK_USER_ID, patch_verify_authorization, patch_verify_user_project
+from tests.unit.patches.user import MOCK_USER_ID, patch_verify_user, patch_verify_user_project
 from tests.utils import BP_ANNOTATION_1_FILE, BP_IMAGE_1_FILE, BP_IMAGE_2_FILE, bp_objects_with_dataset_id
 
 # The root directory of the imported dataset in SDA.
@@ -73,7 +73,7 @@ def sda_dataset(monkeypatch):
 def test_import_requires_allowed_user(nbis_client, monkeypatch):
     monkeypatch.delenv("IMPORT_USERS", raising=False)
     api_prefix_v1 = deployment_config().API_PREFIX_V1
-    with patch_verify_user_project, patch_verify_authorization:
+    with patch_verify_user_project, patch_verify_user:
         response = nbis_client.post(f"{api_prefix_v1}/import", files=_multipart_xmls(_DATASET_ID))
         assert response.status_code == 403
         assert "The user is not allowed to import datasets." in response.text
@@ -86,7 +86,7 @@ def test_delete_import(nbis_client, import_users, sda_dataset):
     api_prefix_v1 = deployment_config().API_PREFIX_V1
     dataset_id = sda_dataset
 
-    with patch_verify_user_project, patch_verify_authorization:
+    with patch_verify_user_project, patch_verify_user:
         response = nbis_client.post(f"{api_prefix_v1}/import", files=_multipart_xmls(dataset_id))
         assert response.status_code == 200, response.text
 
@@ -97,7 +97,7 @@ def test_delete_import(nbis_client, import_users, sda_dataset):
 
 def test_import_not_served_by_csc(csc_client):
     api_prefix_v1 = deployment_config().API_PREFIX_V1
-    with patch_verify_user_project, patch_verify_authorization:
+    with patch_verify_user_project, patch_verify_user:
         response = csc_client.post(f"{api_prefix_v1}/import", files=_multipart_xmls(_DATASET_ID))
         assert response.status_code == 404
         response = csc_client.delete(f"{api_prefix_v1}/import/{_DATASET_ID}")
@@ -108,7 +108,7 @@ def test_import_and_publish(nbis_client, import_users, sda_dataset):
     api_prefix_v1 = deployment_config().API_PREFIX_V1
     dataset_id = sda_dataset
 
-    with patch_verify_user_project, patch_verify_authorization:
+    with patch_verify_user_project, patch_verify_user:
         response = nbis_client.post(f"{api_prefix_v1}/import", files=_multipart_xmls(dataset_id))
         assert response.status_code == 200, response.text
         submission = response.json()
@@ -154,7 +154,7 @@ async def test_delete_import_not_imported(nbis_client, import_users, submission_
         create_submission_entity(workflow=SubmissionWorkflow.BP, project_id=MOCK_USER_ID)
     )
 
-    with patch_verify_user_project, patch_verify_authorization:
+    with patch_verify_user_project, patch_verify_user:
         response = nbis_client.delete(f"{api_prefix_v1}/import/{submission_id}")
         assert response.status_code == 400
         assert (

@@ -70,7 +70,7 @@ api/
   services/   # Business logic called by handlers
   models/     # Pydantic request/response models
   processors/ # XML parsing/generation (FEGA, Bigpicture, DataCite)
-  middlewares.py  # ASGI: AuditMiddleware (audit log) + SessionMiddleware (DB txn) + AuthMiddleware (JWT/cookie)
+  middlewares.py  # ASGI: AuditMiddleware (audit log) + SessionMiddleware (DB txn) + UserAuthMiddleware (JWT/cookie/API key) + SyncAuthMiddleware (sync token)
 database/
   postgres/
     models.py         # SQLAlchemy ORM models
@@ -82,11 +82,13 @@ database/
 
 ### Request lifecycle
 
-1. `AuditMiddleware` writes one audit record per `/v1/...` request (see *Audit log*). It is the outermost middleware, so that it records the status the client received.
-2. `SessionMiddleware` opens a SQLAlchemy async transaction for `/v1/...` and `/sync/...` requests and stores it in a `ContextVar`; commits or rolls back when the response starts. It wraps `AuthMiddleware` (`middlewares.py:add_middlewares`), so that the session exists when an API key is validated. If the commit fails, the transaction is rolled back, the route's response is dropped and the client receives a 500 error response instead. Sending that response does not commit or roll back the transaction again.
-3. `AuthMiddleware` validates a JWT bearer token, session cookie or API key on every `/v1/...` request. Paths outside `/v1` — `/health`, the OIDC login routes, `/openapi.json`, `/sync/...` — are passed through and authorize themselves, or not at all.
+1. `AuditMiddleware` writes one audit record per `/v1/...` and `/sync/...` request (see *Audit log*). It is the outermost middleware, so that it records the status the client received.
+2. `SessionMiddleware` opens a SQLAlchemy async transaction for `/v1/...` and `/sync/...` requests and stores it in a `ContextVar`; commits or rolls back when the response starts. It wraps the authentication middlewares (`middlewares.py:add_middlewares`), so that the session exists when an API key is validated. If the commit fails, the transaction is rolled back, the route's response is dropped and the client receives a 500 error response instead. Sending that response does not commit or roll back the transaction again.
+3. `UserAuthMiddleware` validates a JWT bearer token, session cookie or API key on every `/v1/...` request (`middlewares.py:verify_user`), and `SyncAuthMiddleware` a signed sync token on every `/sync/...` request (`verify_sync_client`). Both inherit `AuthMiddleware`, which authenticates every path under its prefix before routing, so an unknown path gives 401 rather than 404. Other paths — `/health`, the OIDC login routes, `/openapi.json` — are passed through and authorize themselves, or not at all.
 4. FastAPI dispatches to a handler in `api/handlers/`. Handlers call `api/services/` for business logic and `services/` for external service calls.
 5. Repositories retrieve the session from the `ContextVar` directly — they never manage transactions themselves. The one exception is `committed_session()` (`database/postgres/repository.py`), described under *Publishing*.
+
+All the middlewares match `/v1` and `/sync` as whole path segments (`middlewares.py:is_path_under`), so `/v1x` is not under `/v1`.
 
 The background ingest scanner runs outside the middleware: `SDAIngestService._with_session` opens one
 transaction per submission and sets the same `ContextVar`. An ingest error other than a database error is
@@ -98,7 +100,7 @@ raised only after that transaction commits, so the dispatch records of Admin API
 log is written by the root logger's handler: uvicorn is started with `log_config=None`, so it
 configures no logging of its own. The root logger is at WARNING, so libraries, uvicorn included,
 inherit its level and log only problems, even at `LOG_LEVEL=DEBUG`. Uvicorn's request (access) log
-and startup lines are INFO, so they are not written: every `/v1` request is in the audit log instead,
+and startup lines are INFO, so they are not written: every `/v1` and `/sync` request is in the audit log instead,
 and no client IP address is logged. `LOG_LEVEL` sets the level of the `server` logger only. To debug a
 library, set its own logger's level. `LOG_FORMAT` and `LOG_LEVEL` are read by
 `conf/log.py:LogConfig` when `helpers/logger.py` is imported, unlike the other configs, since logging
@@ -114,20 +116,28 @@ anyway.
 
 The `audit` logger (`helpers/logger.py`) records who did what. Its level is fixed and it does not
 propagate, so it is written whatever `LOG_LEVEL` is. A record has a machine-readable `action`, a readable
-`message` and the user's `user_id` (`User.user_id`). In the JSON log format it is one
+`message` and the caller, in the field that the authentication middleware of the request's path names
+(the `caller_field` passed to `AuthMiddleware`): `user_id` (`User.user_id`) for `/v1`,
+and `sync_client`, the issuer of the verified sync token, for `/sync`, since a sync client is a service,
+not a user. A new protected path names its own field in its middleware, and adds it to
+`_RESERVED_AUDIT_FIELDS`. Once the middleware has named the field, it is written even when the caller
+is unknown, as null, so that a forged one in a request path is not the only one on a text line. A
+record written before an authentication middleware runs, for example when the request fails in
+`SessionMiddleware`, or outside a request, has no caller field. In the JSON log format it is one
 python-json-logger line; in the text format its fields follow as `key=value`, with the values and the
 message quoted as JSON and the message last, so that request data in it, such as a path, cannot add
 fields ahead of the real ones. In both formats an audit record is identified by its level, shown as
 `AUDIT` although the record's own level is INFO, and it has no logger, process, function or line. Every
 text line, audit or not, starts with the time and level; every JSON line has `levelname` and `time`. `AuditMiddleware` writes an `http.request` record
-for every `/v1` request, including those that fail authentication (`user_id` is null); its `status` is null if
+for every `/v1` and `/sync` request, including those that fail authentication (the caller is null); its `status` is null if
 the app sent no response, for example if it raised before the response started. Other actions are
-recorded with `audit_event(action, message, **details)`, which takes the user from the
+recorded with `audit_event(action, message, **details)`, which takes the caller from the
 current request: `AuditMiddleware` sets the `audit_state` context variable to an `AuditState` for each
-request, and `AuthMiddleware` sets its `user_id` once the user is authenticated. Details are snake_case. They
+request, and the `AuthMiddleware` of the path sets its `caller_field` before authenticating, and its
+`caller` once the caller is authenticated (the user id, or the verified sync token's `iss`). Details are snake_case. They
 are passed to logging as one `details` field, so that no name clashes with a log record attribute, and
 the audit formatters write them at the top level of the line. A detail named after a field of the audit
-line (`levelname`, `message`, `time`, `action`, `user_id`) is written with `_` appended, so that it does
+line (`levelname`, `message`, `time`, `action`, `user_id`, `sync_client`) is written with `_` appended, so that it does
 not replace the field. Never log tokens, API keys, the authentication method, client IP addresses,
 query strings or request bodies.
 
@@ -139,15 +149,19 @@ objects as a zip, with `FILES/files.json` listing its file accessions. A listed 
 carries `ingested` once SDA has released its dataset, since publication comes first. Documented
 in `docs/BP_sync.md`.
 
-Mounted **outside `/v1`**, so `AuthMiddleware` ignores them and `dependencies.py:verify_sync`
-verifies a **signed** bearer token instead. The dependency is on the **router**, so a route
-added later cannot be left open, and nothing is mounted without `SYNC_CLIENTS`.
+Mounted **outside `/v1`**, so `UserAuthMiddleware` ignores them and `SyncAuthMiddleware`
+verifies a **signed** bearer token instead (`middlewares.py:verify_sync_client`). It authenticates
+**every path** under `/sync`, before routing, so a route added later cannot be left open, and
+nothing is mounted without `SYNC_CLIENTS` (a `/sync` request then gets 401). As for `/v1`, an error
+raised by a route after its response started is logged by the middleware rather than raised further,
+and a request rejected by the middleware has no `route` in its audit record.
 
 A syncing service signs a token per request with its private key and we hold only the public
 key, so nothing configured here can issue a token this service would accept — which a shared
 secret cannot say. `SYNC_CLIENTS` is a JSON array of `{iss, public_keys}`, and a key is verified
 against *that* service's issuer alone, so `iss` names whoever signed rather than being a
-self-asserted label. Nothing acts on `iss` yet beyond a debug log. `jti` is sent but neither
+self-asserted label. Nothing acts on `iss` beyond a debug log and the `sync_client` of the request's
+audit record. `jti` is sent but neither
 required nor remembered: a token lives a minute.
 
 Three details carry the security:
@@ -171,9 +185,9 @@ Packaging is per deployment through `SyncMetadataProvider` (`api/services/sync.p
 only by `BigpictureSyncMetadataProvider` and wired in `create_app` for NBIS. A deployment
 without a provider does not serve the archive route at all.
 
-Tested in `tests/unit/api/test_dependencies.py` (`verify_sync` against a synthetic `Request`)
-and `tests/unit/api/handlers/test_sync.py` (that the dependency is on the router), both signing
-through `tests/sync.py`.
+Tested in `tests/unit/api/test_middlewares.py` (`verify_sync_client`, and the paths and the
+audit record of `SyncAuthMiddleware`) and `tests/unit/api/handlers/test_sync.py` (the endpoints),
+both signing through `tests/sync.py`.
 
 ### Publishing
 
@@ -211,7 +225,11 @@ reference the submission, which needs `KEY SHARE`, and `FOR UPDATE` would block 
 ### Encryption
 
 Stored metadata objects are encrypted with OpenBao (`api/services/openbao.py`) when `OPENBAO_URL`
-is set. OpenBao authenticates with exactly one of `OPENBAO_TOKEN` and `OPENBAO_KUBERNETES_ROLE`.
+is set. NBIS (Bigpicture) requires it (`Deployment.requires_object_encryption`):
+`create_openbao_service()` raises without `OPENBAO_URL`, and the server and the object column migration
+create the service through it, so neither writes objects unencrypted there. It reads `DEPLOYMENT`, so the
+migration enforces this only when run with `DEPLOYMENT=NBIS`; the server always has it set.
+An NBIS unit-test app needs `tests/unit/patches/openbao_service.py:patch_create_openbao_service`, which replaces OpenBao with `tests/unit/openbao.py:MockOpenBaoService`. OpenBao authenticates with exactly one of `OPENBAO_TOKEN` and `OPENBAO_KUBERNETES_ROLE`.
 Files uploaded to the NBIS inbox are Crypt4GH-encrypted (`api/services/crypt.py`).
 
 GitLab rejects any pushed file ending in `.key` or `.pem`, so test keys are named `*_private.txt`.

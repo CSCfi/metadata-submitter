@@ -21,7 +21,7 @@ from cryptography.hazmat.primitives.serialization import (
     PublicFormat,
 )
 
-from metadata_backend.api.dependencies import SYNC_TOKEN_ALGORITHM
+from metadata_backend.api.middlewares import SYNC_TOKEN_ALGORITHM
 
 SYNC_TOKEN_LIFETIME = timedelta(seconds=60)
 
