@@ -1,8 +1,10 @@
 import datetime
 import uuid
 
+import pytest
 import ulid
 
+from metadata_backend.api.exceptions import SystemException
 from metadata_backend.api.models.submission import SubmissionWorkflow
 from metadata_backend.database.postgres.models import SubmissionEntity
 from metadata_backend.database.postgres.repositories.submission import SubmissionRepository
@@ -58,6 +60,14 @@ async def test_add_get_delete_submission(submission_repository: SubmissionReposi
     submission, submission_id = await _add_submission()
     assert await submission_repository.delete_submission_by_name(project_id, name)
     assert (await submission_repository.get_submission_by_id(submission_id)) is None
+
+
+async def test_add_submission_without_id(submission_repository: SubmissionRepository) -> None:
+    submission = create_submission_entity()
+    submission.submission_id = None
+
+    with pytest.raises(SystemException, match="Submission id must be assigned"):
+        await submission_repository.add_submission(submission)
 
 
 async def test_submitted_ingested_date(submission_repository: SubmissionRepository) -> None:

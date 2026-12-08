@@ -11,8 +11,6 @@ from ..models.submission import SubmissionWorkflow
 from ..processors.xml.bigpicture import (
     BP_FILE_OBJECT_TYPE,
     BP_OBJECT_TYPES,
-    BP_SAMPLE_OBJECT_TYPES,
-    BP_SUBMISSION_OBJECT_TYPE,
 )
 from ..processors.xml.datacite import DATACITE_OBJECT_TYPE
 
@@ -31,22 +29,7 @@ def generate_accession(workflow: SubmissionWorkflow, object_type: str) -> str:
     if workflow == SubmissionWorkflow.BP:
         return generate_bp_accession(object_type)
     # TODO(improve): accession generation not supported for FEGA
-    # raise RuntimeError(f"Accession generation is not supported for workflow: {workflow.value}")
-    return generate_default_accession()
-
-
-def generate_submission_accession(workflow: SubmissionWorkflow) -> str:
-    """Generate submission accession id.
-
-    :param workflow: the workflow name
-    :returns: The generated accession id
-    """
-
-    if workflow == SubmissionWorkflow.BP:
-        return generate_bp_accession(BP_SUBMISSION_OBJECT_TYPE)
-    # TODO(improve): accession generation not supported for FEGA
-    # raise RuntimeError(f"Accession generation is not supported for workflow: {workflow.value}")
-    return generate_default_accession()
+    return generate_sd_accession()
 
 
 def generate_file_accession(workflow: SubmissionWorkflow) -> str:
@@ -60,15 +43,15 @@ def generate_file_accession(workflow: SubmissionWorkflow) -> str:
         return generate_bp_accession(BP_FILE_OBJECT_TYPE)
     # TODO(improve): accession generation not supported for FEGA
     # raise RuntimeError(f"Accession generation is not supported for workflow: {workflow.value}")
-    return generate_default_accession()
+    return generate_sd_accession()
 
 
-def generate_default_accession() -> str:
-    """Generate default accession id.
+def generate_sd_accession() -> str:
+    """Generate SD accession id.
 
     The accession id format is uppercased ULID.
 
-    :returns: The generated default accession id
+    :returns: The generated SD accession id
     """
     return str(ulid.new())
 
@@ -77,9 +60,9 @@ def generate_bp_accession(object_type: str) -> str:
     """
     Generate Bigpicture accession id.
 
-    The accession id format is lowercased CENTER-TYPE-c{6}-c{6}.
+    The accession id format is CENTER-TYPE-c{6}-c{6}, for example aa-Image-acbdef-ghjkmn.
     - CENTER is defined using the BP_CENTER_ID environmental variable.
-    - TYPE is the metadata type.
+    - TYPE is the metadata entity type in PascalCase, for example Image or BiologicalBeing.
     - c{N} is N cryptographically secure random alphanumeric characters excluding i, l, o, 0, 1
 
     :param object_type: the object type
@@ -109,9 +92,9 @@ def generate_bp_accession_prefix(object_type: str) -> str:
     """
     Generate the Bigpicture accession prefix.
 
-    The accession prefix format is lowercased CENTER-TYPE.
+    The accession prefix format is CENTER-TYPE, for example aa-Image.
     - CENTER is defined using the BP_CENTER_ID environmental variable.
-    - TYPE is the metadata type.
+    - TYPE is the metadata entity type in PascalCase, for example Image or BiologicalBeing.
 
     :param object_type: the object type
     :returns: The Bigpicture accession prefix
@@ -120,9 +103,7 @@ def generate_bp_accession_prefix(object_type: str) -> str:
     if object_type not in BP_OBJECT_TYPES and object_type != DATACITE_OBJECT_TYPE:
         raise RuntimeError(f"Unsupported object type '{object_type}'.")
 
-    if object_type in BP_SAMPLE_OBJECT_TYPES:
-        accession_type = "sample"
-    else:
-        accession_type = object_type
+    # The object types are lowercase snake_case, for example biological_being.
+    accession_type = "".join(word.capitalize() for word in object_type.split("_"))
 
     return f"{bp_config().BP_CENTER_ID}-{accession_type}"

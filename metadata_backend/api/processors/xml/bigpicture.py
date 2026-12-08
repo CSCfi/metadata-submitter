@@ -120,7 +120,6 @@ BP_SAMPLE_SPECIMEN_OBJECT_TYPE = _get_xml_object_type_bp(BP_SAMPLE_SPECIMEN_PATH
 BP_SAMPLE_BLOCK_OBJECT_TYPE = _get_xml_object_type_bp(BP_SAMPLE_BLOCK_PATH)
 BP_SAMPLE_CASE_OBJECT_TYPE = _get_xml_object_type_bp(BP_SAMPLE_CASE_PATH)
 BP_STAINING_OBJECT_TYPE = _get_xml_object_type_bp(BP_STAINING_PATH)
-BP_SUBMISSION_OBJECT_TYPE = "submission"  # Implicit object type.
 BP_FILE_OBJECT_TYPE = "file"  # Implicit object type.
 
 # Object types of all supported versions.
@@ -143,7 +142,6 @@ BP_OBJECT_TYPES = [
     BP_SAMPLE_BLOCK_OBJECT_TYPE,
     BP_SAMPLE_CASE_OBJECT_TYPE,
     BP_STAINING_OBJECT_TYPE,
-    BP_SUBMISSION_OBJECT_TYPE,
     BP_FILE_OBJECT_TYPE,
 ]
 

@@ -15,6 +15,7 @@ from ..exceptions import NotFoundUserException, UserException
 from ..json import to_json_dict
 from ..models.models import File, Registration, SubmissionId
 from ..models.submission import PaginatedSubmissions, PaginatedSubmissionsPage, Submission, SubmissionWorkflow
+from ..services.accession import generate_sd_accession
 from ..services.project import ProjectService, UnaffiliatedProjectUserException
 from .restapi import RESTAPIHandler
 
@@ -253,7 +254,7 @@ class SubmissionAPIHandler(RESTAPIHandler):
             LOG.error(detail)
             raise UserException(detail)
 
-        submission_id = await submission_service.add_submission(submission)
+        submission_id = await submission_service.add_submission(submission, submission_id=generate_sd_accession())
         return SubmissionId(submissionId=submission_id)
 
     async def get_submission(

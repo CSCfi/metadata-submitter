@@ -37,7 +37,7 @@ objects, mandatory content, and the policy. The only difference is the landing p
 
 - The dataset must have an accession, which becomes the submission's ID.
 - The dataset accession must have the format:
-  `{BP_CENTER_ID}-dataset-xxxxxx-xxxxxx`, where each `x` is a lowercase letter or digit other than
+  `{BP_CENTER_ID}-Dataset-xxxxxx-xxxxxx`, where each `x` is a lowercase letter or digit other than
   `i`, `l`, `o`, `0` and `1`.
 - No other object may have an accession. They will be assigned new ones.
 - A reference to another object may have an accession only if it references the dataset.
