@@ -9,6 +9,9 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 
 ### Changed
 
+- (admins) Audit records of API and sync requests have their caller field (`user_id` or `sync_client`) also when the request fails before authentication, as null.
+- `reencrypt-objects` writes back each object with `UPDATE ... WHERE object = :old` in its own transaction, so it holds at most one row lock and cannot deadlock with a server transaction. The update keeps `objects.modified`.
+- `AuditMiddleware` names the audit record's caller field from the request path (`audit_caller_fields()`), and an `AuthMiddleware` only sets the caller. An `AuthMiddleware` whose prefix is not audited fails at startup.
 - (admins) A missing or invalid `OIDC_JWKS` stops the application at startup instead of failing every login with 401. A set key is checked even when `OIDC_DPOP` is false.
 - (admins) The DPoP private key is read from the `OIDC_JWKS` environment variable instead of the `private/private_jwks.json` file. It is required when `OIDC_DPOP` is true.
 - `make get_env` writes the DPoP key into `.env` as `OIDC_JWKS` with the other `sd-submit/oidc` secrets, and `make get_ci_env` no longer copies a key file. The integration tests use the test key in `tests/integration/.env.example`.
@@ -21,6 +24,15 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 ### Security
 
 - (admins) Configuration errors about `OIDC_JWKS` never show the private key.
+
+### Fixed
+
+- (admins) `reencrypt-objects` can run while the server is running without blocking or aborting server writes. Objects the server changes or deletes meanwhile are skipped and counted, not overwritten. To change the key, configure the server with the new key first, then run the command with the same settings.
+- (users) `docs/BP_sync.md` says that every request under `/sync` returns 401 when `SYNC_CLIENTS` is unset.
+
+### Added
+
+- (admins) `move-submission` writes a `submission.move` audit record to the command's output, with the operating system user as `operator`. It is a hint from the environment, not an authenticated identity, and is null in some containers. Capture the output to keep it.
 
 ## [2026.12.0] - 2026-12-08
 
