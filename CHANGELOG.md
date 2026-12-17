@@ -7,6 +7,21 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- (admins) A missing or invalid `OIDC_JWKS` stops the application at startup instead of failing every login with 401. A set key is checked even when `OIDC_DPOP` is false.
+- (admins) The DPoP private key is read from the `OIDC_JWKS` environment variable instead of the `private/private_jwks.json` file. It is required when `OIDC_DPOP` is true.
+- `make get_env` writes the DPoP key into `.env` as `OIDC_JWKS` with the other `sd-submit/oidc` secrets, and `make get_ci_env` no longer copies a key file. The integration tests use the test key in `tests/integration/.env.example`.
+
+### Removed
+
+- `tests/test_files/keys/jwks.json`. The unit tests generate a new DPoP key.
+- The dev image no longer contains the DPoP private key, so changing the key no longer needs a rebuild.
+
+### Security
+
+- (admins) Configuration errors about `OIDC_JWKS` never show the private key.
+
 ## [2026.12.0] - 2026-12-08
 
 ### Changed
