@@ -17,7 +17,6 @@ COPY uv-artifactory.sh .
 # Copy project files
 COPY README.md .
 COPY metadata_backend ./metadata_backend
-COPY private/private_jwks.json ./private/private_jwks.json
 
 # Install dependencies and create virtual environment
 RUN --mount=type=secret,id=vault_secrets \

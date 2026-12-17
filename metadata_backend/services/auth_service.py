@@ -8,15 +8,12 @@ import uuid
 from base64 import urlsafe_b64encode
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar
-from functools import cache
-from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 import jwt
 import requests
-import ujson
 from fastapi import HTTPException
 from fastapi.responses import RedirectResponse
 from idpyoidc.client.exception import OidcServiceError
@@ -29,7 +26,7 @@ from starlette import status
 from yarl import URL
 
 from ..api.services.auth import JWT_EXPIRATION, AuthService
-from ..conf.oidc import oidc_config
+from ..conf.oidc import DPoPKey, oidc_config
 from ..helpers.logger import LOG
 from .service_handler import ServiceHandler
 
@@ -84,8 +81,8 @@ class AuthServiceHandler(ServiceHandler):
                 _self.to_dict().get("id_token", ""), options={"verify_signature": False}, algorithms=["none"]
             )
 
-        # RFC 9449 DPoP support
-        self.use_dpop = self._config.OIDC_DPOP
+        # RFC 9449 DPoP support: proofs are sent when a DPoP key is configured, which is when OIDC_DPOP is true
+        self._dpop_key = self._config.dpop_key
 
     @property
     def rph(self) -> RPHandler:
@@ -95,7 +92,7 @@ class AuthServiceHandler(ServiceHandler):
             self._rph = RPHandler(
                 self.oidc_url,
                 client_configs=self.get_client_configs(),
-                httpc=dpop_request if self.use_dpop else None,
+                httpc=dpop_request if self._dpop_key is not None else None,
                 httpc_params={"verify": True, "timeout": self.OIDC_REQUEST_TIMEOUT},
             )
         return self._rph
@@ -239,7 +236,7 @@ class AuthServiceHandler(ServiceHandler):
 
         # Each login has its own DPoP handler, and so its own nonce, for RPHandler.finalize()
         try:
-            dpop = self._login_dpop_handler(state) if self.use_dpop else None
+            dpop = self._login_dpop_handler(self._dpop_key, state) if self._dpop_key is not None else None
         except ValueError as e:
             LOG.exception("OIDC DPoP setup failed with: %r", e)
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
@@ -273,17 +270,19 @@ class AuthServiceHandler(ServiceHandler):
 
         return jwt_token, access_token, exp_time
 
-    def _login_dpop_handler(self, state: str) -> DPoPHandler:
+    def _login_dpop_handler(self, key: DPoPKey, state: str) -> DPoPHandler:
         """Create the DPoP handler of one OIDC login.
 
         The endpoints are those the client discovered from the provider. The client exists once
         RPHandler.get_session_information() has found the login's state.
 
+        :param key: The private key that signs the proofs
         :param state: The OIDC Authorization Code flow `state` parameter.
         :returns: DPoP handler for the token and userinfo endpoints of the login's provider
-        :raises ValueError: If the provider has no token or userinfo endpoint, or the key is invalid
+        :raises ValueError: If the provider has no token or userinfo endpoint
         """
-        return DPoPHandler.from_provider_info(self.rph.get_client_from_session_key(state).get_context().provider_info)
+        provider_info = self.rph.get_client_from_session_key(state).get_context().provider_info
+        return DPoPHandler.from_provider_info(key, provider_info)
 
     async def initiate_web_session(
         self, jwt_token: str, oidc_access_token: str, oidc_exp_time: int
@@ -373,10 +372,10 @@ class AuthServiceHandler(ServiceHandler):
             provider_info = await self._get_provider_info()
             headers = {"Authorization": f"Bearer {oidc_access_token}"}
             send: Callable[..., requests.Response]
-            if self.use_dpop:
+            if self._dpop_key is not None:
                 # As for the login's userinfo request: adds the proof, changes the scheme to DPoP and retries a
                 # nonce error
-                send = DPoPHandler.from_provider_info(provider_info).request
+                send = DPoPHandler.from_provider_info(self._dpop_key, provider_info).request
             else:
                 send = requests.request
             # requests blocks, so the request runs in a thread
@@ -396,45 +395,6 @@ class AuthServiceHandler(ServiceHandler):
         return "userinfo_endpoint" in response.json()
 
 
-@cache
-def _load_private_jwk(path: Path) -> tuple[dict[str, Any], Any]:
-    """Load the private DPoP key, once per process.
-
-    The key is never reloaded, so a rotated key is used only after a restart. A failed load is not
-    cached, so a fixed key file is used on the next call.
-
-    :param path: Path of the private JWKS file
-    :returns: Raw key data of the first key and its cryptography key object
-    :raises ValueError: If key file or its parameters are invalid
-    """
-    # Load JWKS file
-    try:
-        with open(path) as f:
-            jwks: dict[str, Any] = ujson.load(f)
-    except (OSError, ValueError) as e:
-        raise ValueError(f"Failed to load private JWKS from {path}: {e}") from e
-
-    if not jwks.get("keys"):
-        raise ValueError(f"No keys found in JWKS file: {path}")
-
-    private_key_data: dict[str, Any] = jwks["keys"][0]
-
-    # Validate key type
-    if private_key_data.get("kty") != "EC":
-        raise ValueError(f"Key must be EC type, got: {private_key_data.get('kty')}")
-    # Proofs are signed with ES256, which needs a P-256 key
-    if private_key_data.get("crv") != "P-256":
-        raise ValueError(f"Key must be on curve P-256 for ES256, got: {private_key_data.get('crv')}")
-    if "d" not in private_key_data:
-        raise ValueError("Key must contain private parameter 'd' for signing")
-
-    # Use PyJWT's PyJWK to convert JWK to cryptography key object
-    try:
-        return private_key_data, jwt.PyJWK(private_key_data).key
-    except jwt.PyJWTError as e:
-        raise ValueError(f"Invalid private key in JWKS file {path}: {e}") from e
-
-
 class DPoPHandler:
     """RFC 9449 Demonstrating Proof of Possession (DPoP) handler.
 
@@ -442,14 +402,13 @@ class DPoPHandler:
     idpyoidc library does not support it correctly out-of-the-box.
     """
 
-    PRIVATE_JWK_PATH = Path(__file__).parent.parent.parent / "private" / "private_jwks.json"
-
-    def __init__(self, *, token_endpoint: str, userinfo_endpoint: str) -> None:
+    def __init__(self, key: DPoPKey, *, token_endpoint: str, userinfo_endpoint: str) -> None:
         """Initialize DPoP handler with private key.
 
+        :param key: The private key that signs the proofs
         :param token_endpoint: Token endpoint whose requests request() sends with DPoP proofs
         :param userinfo_endpoint: Userinfo endpoint whose requests request() sends with DPoP proofs
-        :raises ValueError: If an endpoint is missing, or key file or its parameters are invalid
+        :raises ValueError: If an endpoint is missing
         """
         missing = [name for name, url in (("token", token_endpoint), ("userinfo", userinfo_endpoint)) if not url]
         if missing:
@@ -460,18 +419,20 @@ class DPoPHandler:
         self.userinfo_endpoint = userinfo_endpoint
 
         # Store raw key data for public JWK extraction
-        self.private_key_data, self.private_key = _load_private_jwk(self.PRIVATE_JWK_PATH)
+        self.private_key_data, self.private_key = key
         self.public_jwk = self._extract_public_jwk()
 
     @classmethod
-    def from_provider_info(cls, provider_info: Mapping[str, Any]) -> "DPoPHandler":
+    def from_provider_info(cls, key: DPoPKey, provider_info: Mapping[str, Any]) -> "DPoPHandler":
         """Create a DPoP handler for the endpoints in an OIDC provider's metadata.
 
+        :param key: The private key that signs the proofs
         :param provider_info: The provider's metadata, from its discovery document
         :returns: DPoP handler for the provider's token and userinfo endpoints
-        :raises ValueError: If an endpoint is missing, or key file or its parameters are invalid
+        :raises ValueError: If an endpoint is missing
         """
         return cls(
+            key,
             token_endpoint=provider_info.get("token_endpoint", ""),
             userinfo_endpoint=provider_info.get("userinfo_endpoint", ""),
         )

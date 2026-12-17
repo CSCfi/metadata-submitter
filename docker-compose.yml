@@ -44,6 +44,7 @@ services:
       - "OIDC_SECURE_COOKIE=${OIDC_SECURE_COOKIE}"
       - "OIDC_VERIFY_ID_TOKEN=${OIDC_VERIFY_ID_TOKEN}"
       - "OIDC_DPOP=True"
+      - "OIDC_JWKS=${OIDC_JWKS:?OIDC_JWKS must be defined}"
       - "LOG_LEVEL=${LOG_LEVEL}"
       - "LOG_FORMAT=${LOG_FORMAT:-TEXT}"
       - "CSC_PID_URL=${CSC_PID_URL:?CSC_PID_URL must be defined}"
