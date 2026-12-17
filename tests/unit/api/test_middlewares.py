@@ -14,6 +14,7 @@ from starlette.types import Receive, Send
 from metadata_backend.api.exceptions import UnauthorizedUserException
 from metadata_backend.api.middlewares import (
     AuditMiddleware,
+    AuthMiddleware,
     SessionMiddleware,
     SyncAuthMiddleware,
     UserAuthMiddleware,
@@ -442,9 +443,20 @@ def test_audit_middleware_unexpected_error(audited_client, audit_records):
     }
 
 
-async def test_audit_middleware_exception_before_response(audit_records):
-    """Test that an exception raised before the response started is audited without a status."""
-    path = f"{deployment_config().API_PREFIX_V1}/test"
+@pytest.mark.parametrize(
+    "prefix, caller_field",
+    [
+        (deployment_config().API_PREFIX_V1, "user_id"),
+        (deployment_config().API_PREFIX_SYNC, "sync_client"),
+    ],
+)
+async def test_audit_middleware_exception_before_response(audit_records, prefix, caller_field):
+    """Test that an exception raised before the response started is audited without a status.
+
+    The request is not authenticated, but its record names the caller field of its path, as null,
+    so that a forged caller in the path is not the only one on a text line.
+    """
+    path = f"{prefix}/test"
     mock_app = AsyncMock(side_effect=RuntimeError("unexpected"))
     scope = {"type": "http", "method": "POST", "path": path}
 
@@ -457,11 +469,23 @@ async def test_audit_middleware_exception_before_response(audit_records):
         "levelname": "AUDIT",
         "action": "http.request",
         "message": f"POST {path} no response",
+        caller_field: None,
         "method": "POST",
         "path": path,
         "route": None,
         "status": None,
     }
+
+
+def test_auth_middleware_prefix_must_be_audited():
+    """An authenticated path prefix whose audit records would not name the caller is refused."""
+
+    class OtherAuthMiddleware(AuthMiddleware):
+        async def authenticate(self, scope):
+            return "caller"
+
+    with pytest.raises(ValueError, match=r"^The authenticated path prefix '/other' is not audited\.$"):
+        OtherAuthMiddleware(AsyncMock(), "/other")
 
 
 @pytest.mark.parametrize("suffix", ["", "/", "/unknown"])

@@ -19,8 +19,8 @@ token.
 [{"iss": "sd-search-api", "public_keys": ["<base64-encoded PEM public key>"]}]
 ```
 
-The sync endpoints are not mounted when `SYNC_CLIENTS` is unset. `SYNC_AUDIENCE` is required
-with it.
+The sync endpoints are not mounted when `SYNC_CLIENTS` is unset, and every request under `/sync`
+then returns 401 Unauthorized. `SYNC_AUDIENCE` is required with it.
 
 ## Authorization
 

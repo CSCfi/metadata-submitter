@@ -1,10 +1,12 @@
 """Test the admin CLI."""
 
+import logging
 import sys
 import uuid
+from datetime import datetime, timezone
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import text, update
 
 from metadata_backend.api.exceptions import SystemException, UserException
 from metadata_backend.api.models.submission import SubmissionWorkflow
@@ -113,6 +115,24 @@ async def test_objects_are_encrypted(database, monkeypatch) -> None:
         assert await decode_object(obj, openbao) == DOCUMENT
 
 
+async def test_reencryption_keeps_modified_time(database, monkeypatch) -> None:
+    """Re-encryption does not change an object's content, so its modified time is kept."""
+    openbao = MockOpenBaoService()
+    [object_id] = await _add_objects(database, [DOCUMENT.encode("utf-8")])
+    modified = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    async with database() as session, session.begin():
+        await session.execute(update(ObjectEntity).where(ObjectEntity.object_id == object_id).values(modified=modified))
+
+    set_openbao_env(monkeypatch, openbao)
+    await reencrypt_objects()
+
+    async with database() as session:
+        obj = await session.get(ObjectEntity, object_id)
+        assert obj is not None
+        assert is_encrypted(obj.object)
+        assert obj.modified.replace(tzinfo=timezone.utc) == modified
+
+
 async def test_objects_are_re_encrypted(database, monkeypatch) -> None:
     openbao = MockOpenBaoService(ENVELOPE, asymmetric=False)
     written = await openbao.encrypt_direct(DOCUMENT)
@@ -126,6 +146,80 @@ async def test_objects_are_re_encrypted(database, monkeypatch) -> None:
     for obj in await _read_objects(database, object_ids):
         assert _kind(obj) == _ENVELOPE_KIND
         assert await decode_object(obj, openbao) == DOCUMENT
+
+
+async def test_object_changed_during_reencryption_is_skipped(database, monkeypatch, caplog) -> None:
+    """An object the server changes while it is being re-encrypted keeps the server's content.
+
+    The objects are not locked while they are re-encrypted, so the server can change one between its
+    read and its write-back. The write-back then leaves it alone instead of restoring its old content.
+    """
+    openbao = MockOpenBaoService()
+    changed_document = '<TEST alias="2"><VALUE>changed</VALUE></TEST>'
+    updated_document = '<TEST alias="2"><VALUE>updated</VALUE></TEST>'.encode("utf-8")
+    changed_id, unchanged_id = await _add_objects(
+        database, [changed_document.encode("utf-8"), DOCUMENT.encode("utf-8")]
+    )
+
+    encrypt = openbao.encrypt
+
+    async def encrypt_while_server_writes(document: str) -> bytes:
+        # While the changed object is being re-encrypted, after its batch was read and before it is
+        # written back, the server writes new content to it.
+        if document == changed_document:
+            async with database() as session, session.begin():
+                await session.execute(
+                    text("UPDATE objects SET object = :object WHERE object_id = :object_id"),
+                    {"object": updated_document, "object_id": changed_id},
+                )
+        return await encrypt(document)
+
+    monkeypatch.setattr(openbao, "encrypt", encrypt_while_server_writes)
+    set_openbao_env(monkeypatch, openbao)
+    caplog.set_level(logging.INFO, logger="server")
+    await reencrypt_objects()
+
+    assert (
+        "Re-encrypted 1 metadata objects in total, skipped 1 that the server changed or deleted meanwhile."
+        in caplog.messages
+    )
+    changed_object, unchanged_object = await _read_objects(database, [changed_id, unchanged_id])
+    assert changed_object == updated_document
+    assert is_encrypted(unchanged_object)
+    assert await decode_object(unchanged_object, openbao) == DOCUMENT
+
+
+async def test_object_deleted_during_reencryption_is_skipped(database, monkeypatch, caplog) -> None:
+    """An object the server deletes while it is being re-encrypted stays deleted, and is counted as skipped."""
+    openbao = MockOpenBaoService()
+    deleted_document = '<TEST alias="2"><VALUE>deleted</VALUE></TEST>'
+    deleted_id, kept_id = await _add_objects(database, [deleted_document.encode("utf-8"), DOCUMENT.encode("utf-8")])
+
+    encrypt = openbao.encrypt
+
+    async def encrypt_while_server_deletes(document: str) -> bytes:
+        # After its batch was read and before it is written back, the server deletes the object.
+        if document == deleted_document:
+            async with database() as session, session.begin():
+                await session.execute(
+                    text("DELETE FROM objects WHERE object_id = :object_id"), {"object_id": deleted_id}
+                )
+        return await encrypt(document)
+
+    monkeypatch.setattr(openbao, "encrypt", encrypt_while_server_deletes)
+    set_openbao_env(monkeypatch, openbao)
+    caplog.set_level(logging.INFO, logger="server")
+    await reencrypt_objects()
+
+    assert (
+        "Re-encrypted 1 metadata objects in total, skipped 1 that the server changed or deleted meanwhile."
+        in caplog.messages
+    )
+    async with database() as session:
+        stored = set((await session.execute(text("SELECT object_id FROM objects"))).scalars())
+    assert deleted_id not in stored
+    [kept_object] = await _read_objects(database, [kept_id])
+    assert await decode_object(kept_object, openbao) == DOCUMENT
 
 
 async def test_invalid_key_fails_before_reencryption(database, monkeypatch) -> None:
@@ -191,11 +285,12 @@ async def _read_project_ids(session_factory, submission_id: str) -> tuple[str, s
         return submission.project_id, submission.document["projectId"], set(objects)
 
 
-async def test_move_submission_confirmed(database, monkeypatch) -> None:
+async def test_move_submission_confirmed(database, monkeypatch, audit_records) -> None:
     submission = await _add_submission(database)
     source_project_id = submission.project_id
     target_project_id = "target_project"
     prompts = answer(monkeypatch, submission.submission_id)
+    monkeypatch.setattr("metadata_backend.scripts.admin.getpass.getuser", lambda: "operator1")
 
     assert await move_submission(submission.submission_id, target_project_id) == SubmissionMove(
         submission_id=submission.submission_id,
@@ -205,6 +300,18 @@ async def test_move_submission_confirmed(database, monkeypatch) -> None:
     )
 
     assert source_project_id in prompts[0] and target_project_id in prompts[0]
+    [record] = audit_records()
+    del record["time"]
+    # A command is not a request, so the record has no caller field, and names the operator instead.
+    assert record == {
+        "levelname": "AUDIT",
+        "action": "submission.move",
+        "message": f"Submission moved from project '{source_project_id}' to project '{target_project_id}'",
+        "submission_id": submission.submission_id,
+        "source_project_id": source_project_id,
+        "target_project_id": target_project_id,
+        "operator": "operator1",
+    }
     assert await _read_project_ids(database, submission.submission_id) == (
         target_project_id,
         target_project_id,
@@ -212,7 +319,7 @@ async def test_move_submission_confirmed(database, monkeypatch) -> None:
     )
 
 
-async def test_move_submission_aborted(database, monkeypatch) -> None:
+async def test_move_submission_aborted(database, monkeypatch, audit_records) -> None:
     submission = await _add_submission(database)
     source_project_id = submission.project_id
     target_project_id = "target_project"
@@ -222,6 +329,8 @@ async def test_move_submission_aborted(database, monkeypatch) -> None:
 
     # Anything but the exact submission id aborts the move.
     assert await move_submission(submission.submission_id, target_project_id) is None
+    # Nothing was moved, so nothing is audited.
+    assert audit_records() == []
 
     assert await _read_project_ids(database, submission.submission_id) == (
         source_project_id,

@@ -119,14 +119,16 @@ anyway.
 
 The `audit` logger (`helpers/logger.py`) records who did what. Its level is fixed and it does not
 propagate, so it is written whatever `LOG_LEVEL` is. A record has a machine-readable `action`, a readable
-`message` and the caller, in the field that the authentication middleware of the request's path names
-(the `caller_field` passed to `AuthMiddleware`): `user_id` (`User.user_id`) for `/v1`,
+`message` and the caller, in the field that `middlewares.py:audit_caller_fields()` names for the
+request's path: `user_id` (`User.user_id`) for `/v1`,
 and `sync_client`, the issuer of the verified sync token, for `/sync`, since a sync client is a service,
-not a user. A new protected path names its own field in its middleware, and adds it to
-`_RESERVED_AUDIT_FIELDS`. Once the middleware has named the field, it is written even when the caller
-is unknown, as null, so that a forged one in a request path is not the only one on a text line. A
-record written before an authentication middleware runs, for example when the request fails in
-`SessionMiddleware`, or outside a request, has no caller field. In the JSON log format it is one
+not a user. A new protected path adds its prefix and field to `audit_caller_fields()`, and the field to
+`_RESERVED_AUDIT_FIELDS`; an `AuthMiddleware` whose prefix is not there raises when it is created. The
+field is written in every record of a request, as null until the caller is authenticated, also when the
+request fails before authentication, for example in `SessionMiddleware`, so that a forged one in a
+request path is not the only one on a text line. A record written outside a request has no caller field,
+for example the admin CLI's `submission.move`, which goes to the command's own output (see *Changing a
+submission's project*). In the JSON log format it is one
 python-json-logger line; in the text format its fields follow as `key=value`, with the values and the
 message quoted as JSON and the message last, so that request data in it, such as a path, cannot add
 fields ahead of the real ones. In both formats an audit record is identified by its level, shown as
@@ -136,7 +138,7 @@ for every `/v1` and `/sync` request, including those that fail authentication (t
 the app sent no response, for example if it raised before the response started. Other actions are
 recorded with `audit_event(action, message, **details)`, which takes the caller from the
 current request: `AuditMiddleware` sets the `audit_state` context variable to an `AuditState` for each
-request, and the `AuthMiddleware` of the path sets its `caller_field` before authenticating, and its
+request, with the `caller_field` of its path, and the `AuthMiddleware` of the path sets its
 `caller` once the caller is authenticated (the user id, or the verified sync token's `iss`). Details are snake_case. They
 are passed to logging as one `details` field, so that no name clashes with a log record attribute, and
 the audit formatters write them at the top level of the line. A detail named after a field of the audit
@@ -229,14 +231,30 @@ reference the submission, which needs `KEY SHARE`, and `FOR UPDATE` would block 
 
 A submission's project can be changed only by an operator, with the admin CLI's `move-submission`
 (`SubmissionMoveService`, `database/postgres/services/submission_move.py`). In Bigpicture the
-project is the user who owns the submission (`NbisProjectService`). In every workflow a submission can
-be moved only once it is both published and ingested: until then ingest still uses the project, for
-example as the SDA inbox user. The project is stored in `submissions.project_id`, in the submission
+project is the user who owns the submission (`NbisProjectService`). A submission of any workflow can be
+moved, but only once it is both published and ingested: until then ingest still uses the project, for
+example as the SDA inbox user in Bigpicture. In NBIS (Bigpicture) the ingested flag is set by this service's
+`SDAIngestService` (`api/services/ingest.py`, `SubmissionService.update_ingested`), its only caller. SD
+submissions can be moved too: SD's ingest sets the ingested flag from outside metadata-submitter, so no code
+in this repository sets it for SD, and a published SD submission becomes movable once that ingest has marked
+it ingested. The project is stored in `submissions.project_id`, in the submission
 document's `projectId` (which ingest reads) and in `objects.project_id`, and all three are changed in
 one transaction under the submission lock. Submission names are unique within a project, and object
 names by type within a project (unique indexes `uq_submissions_submission_name` and
 `uq_objects_object_name`), so the move is refused at the first name the new project
 already uses. The submission API itself still refuses to change `projectId`.
+
+A committed move is audited as `submission.move`, with the operating system user who ran the command as
+`operator`, since a command has no authenticated caller. The move used to be left outside the audit
+mechanism on purpose, and the record still has that limit: the CLI runs as its own process, so the record
+goes to that process's own output (the terminal, `kubectl exec` session or job running it), not to the
+server's log stream that is collected as the audit log. An operator who needs it in the audit trail must
+capture the command's output. `operator` is `getpass.getuser()`, which takes `LOGNAME`, `USER`, `LNAME` or
+`USERNAME` from the environment before the password database entry of the process's uid, so it is whatever
+the environment says, not an authenticated identity. In a container the command usually runs as the image's
+user (often `root` or a generic app user), or as an arbitrary uid without a passwd entry (for example on
+OpenShift/Rahti), where it is null. It rarely names the person who ran the command: that comes from the
+platform's own record, such as the Kubernetes API audit log of the `exec`.
 
 ### Encryption
 
@@ -249,7 +267,24 @@ An NBIS unit-test app needs `tests/unit/patches/openbao_service.py:patch_create_
 Files uploaded to the NBIS inbox are Crypt4GH-encrypted (`api/services/crypt.py`).
 
 `admin reencrypt-objects` requires `OPENBAO_URL` in every deployment, so that it never stores an
-object unencrypted.
+object unencrypted. It can run while the server is running: each batch is read in a short transaction,
+re-encrypted outside any transaction, and written back object by object with
+`UPDATE ... WHERE object_id = :id AND object = :old`, each in its own transaction, so that an object the
+server changed or deleted meanwhile is skipped rather than written back with its old content. The command
+holds at most one row lock, only while that update runs, and a server write to that object waits only for
+it. Holding row locks across the OpenBao calls, or across a batch's write-back, would block server writes
+to every object already locked, and deadlock with a server transaction that writes several objects in
+another order: Postgres would then abort one of them, possibly the server request, losing its write. To change the key, configure the server with the new key and method
+before running the command with the same settings, so that whatever the server writes, including an object
+the command skipped, is already encrypted with them. The command logs how many objects it skipped. It is
+safe to run again, for example if it skipped objects while a server instance may still have had the old
+key. Each object is updated by itself, since asyncpg does not report row counts for an update run with
+many parameter sets (executemany; SQLite does, so the unit tests would not catch it). The update keeps
+the object's `modified` time, since its content does not change; the column's ORM `onupdate` would otherwise set it to
+the time of the run. A server write committed before the write-back is tested with SQLite in
+`tests/unit/scripts/test_admin.py`. SQLite has no row locks, so the lock waits and the absence of a
+deadlock are tested against Postgres in `tests/integration/test_reencrypt_lock.py`. A stored object names its key, so the server
+still decrypts objects encrypted with the old one.
 
 GitLab rejects any pushed file ending in `.key` or `.pem`, so test keys are named `*_private.txt`.
 
