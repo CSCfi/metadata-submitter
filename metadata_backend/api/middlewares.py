@@ -54,6 +54,21 @@ def is_path_under(path: str, *prefixes: str) -> bool:
     return any(path == prefix or path.startswith(f"{prefix}/") for prefix in prefixes)
 
 
+def audit_caller_fields() -> dict[str, str]:
+    """
+    The audited path prefixes, and the audit field that names the caller of a request under each.
+
+    AuditMiddleware writes the field in every record of a request under the prefix, null until the
+    request's AuthMiddleware authenticates the caller, so that a forged one in the request path is
+    never the only one on a text line, also when the request fails before it is authenticated.
+    A field must be in helpers/logger.py:_RESERVED_AUDIT_FIELDS.
+
+    :returns: The caller field of each audited path prefix.
+    """
+    config = deployment_config()
+    return {config.API_PREFIX_V1: USER_ID_FIELD, config.API_PREFIX_SYNC: SYNC_CLIENT_FIELD}
+
+
 class SessionMiddleware:
     """
     Assigns database sessions to API requests and puts them in a task- and request-specific
@@ -183,18 +198,19 @@ class AuthMiddleware(ABC):
     the authentication itself.
     """
 
-    def __init__(self, app: ASGIApp, prefix: str, caller_field: str):
+    def __init__(self, app: ASGIApp, prefix: str):
         """
         Initialize the middleware.
 
         :param app: The wrapped ASGI app.
-        :param prefix: The path prefix of the requests to authenticate.
-        :param caller_field: The audit line field that names the caller of an authenticated
-            request, such as 'user_id'. It must be in helpers/logger.py:_RESERVED_AUDIT_FIELDS.
+        :param prefix: The path prefix of the requests to authenticate. It must be audited
+            (audit_caller_fields), so that the audit records name the caller.
+        :raises ValueError: if the prefix is not audited.
         """
+        if prefix not in audit_caller_fields():
+            raise ValueError(f"The authenticated path prefix '{prefix}' is not audited.")
         self.app = app
         self.prefix = prefix
-        self.caller_field = caller_field
 
     def is_protected(self, path: str) -> bool:
         """
@@ -211,7 +227,7 @@ class AuthMiddleware(ABC):
         Authenticate the request, and save the caller for the route.
 
         :param scope: The ASGI scope of the request.
-        :returns: The caller, written in the caller_field of the request's audit records.
+        :returns: The caller, written in the caller field of the request's audit records.
         :raises UnauthorizedUserException: if the authentication failed.
         """
 
@@ -236,11 +252,9 @@ class AuthMiddleware(ABC):
                 response_started = True
 
         try:
-            audit = audit_state.get()
-            if audit is not None:
-                # The records name the caller in this field, also when the authentication fails.
-                audit.caller_field = self.caller_field
             caller = await self.authenticate(scope)
+            # AuditMiddleware has named the field the records write the caller in.
+            audit = audit_state.get()
             if audit is not None:
                 audit.caller = caller
             await self.app(scope, receive, tracking_send)
@@ -262,7 +276,7 @@ class UserAuthMiddleware(AuthMiddleware):
         :param app: The wrapped ASGI app.
         :param auth_service: The service to validate JWT tokens and API keys.
         """
-        super().__init__(app, deployment_config().API_PREFIX_V1, USER_ID_FIELD)
+        super().__init__(app, deployment_config().API_PREFIX_V1)
         self.auth_service = auth_service
 
     async def authenticate(self, scope: Scope) -> str:
@@ -293,7 +307,7 @@ class SyncAuthMiddleware(AuthMiddleware):
 
         :param app: The wrapped ASGI app.
         """
-        super().__init__(app, deployment_config().API_PREFIX_SYNC, SYNC_CLIENT_FIELD)
+        super().__init__(app, deployment_config().API_PREFIX_SYNC)
 
     async def authenticate(self, scope: Scope) -> str:
         # The signature is checked against every configured key, so off the event loop.
@@ -305,27 +319,32 @@ class AuditMiddleware:
     Write an audit record of every API and sync request.
 
     This is the outermost middleware, so that the record has the status the client received.
-    It sets the audit_state context variable for the request, and the authentication middleware
-    of the request's path sets the state's caller (AuthMiddleware), so that the record has it.
+    It sets the audit_state context variable for the request, naming the field of the caller
+    from the request's path (audit_caller_fields), and the authentication middleware of the path
+    sets the state's caller (AuthMiddleware), so that the record has it.
     """
 
     def __init__(self, app: ASGIApp):
         self.app = app
-        config = deployment_config()
-        # The paths whose requests are audited.
-        self.audit_paths = (config.API_PREFIX_V1, config.API_PREFIX_SYNC)
+        # The audited path prefixes, and the field that names the caller under each.
+        self.caller_fields = audit_caller_fields()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
+        caller_field = next(
+            (field for prefix, field in self.caller_fields.items() if is_path_under(path, prefix)),
+            None,
+        )
 
         # Only intercept HTTP requests.
         if scope["type"] != "http":
             await self.app(scope, receive, send)
         # Only intercept API and sync requests.
-        elif not is_path_under(path, *self.audit_paths):
+        elif caller_field is None:
             await self.app(scope, receive, send)
         else:
-            token = audit_state.set(AuditState())
+            # The records name the caller in this field, null until it is authenticated.
+            token = audit_state.set(AuditState(caller_field=caller_field))
             status: int | None = None
 
             async def audit_send(message: Message) -> None:

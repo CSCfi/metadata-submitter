@@ -261,7 +261,7 @@ AUDIT.addHandler(_audit_handler)
 class AuditState:
     """The state that audit records are written with."""
 
-    # The field that names the caller.
+    # The field that names the caller, set by the audit middleware from the request's path.
     caller_field: str | None = None
 
     # The caller, such as the user id.
