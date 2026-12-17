@@ -1,24 +1,24 @@
 # syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
-FROM osixia/openldap:1.5.0@sha256:18742e9c449c9c1afe129d3f2f3ee15fb34cc43e5f940a20f3399728f41d7c28
+FROM osixia/openldap:2.6.15@sha256:b804ae8b3f3e50be7315916e929ad7b21897a2f7eb3a482096967f509c61d264
 
-# https://github.com/osixia/docker-openldap
+# https://opensource.osixia.net/projects/container-images/openldap/
+# The image runs as the non-root user ldap and bootstraps OpenLDAP from the
+# OPENLDAP_BOOTSTRAP_* variables and LDIF files on its first start. A restarted
+# container keeps its data and skips the bootstrap.
 
-ENV LDAP_ORGANISATION="Test Org" \
-    LDAP_DOMAIN="csc.fi" \
-    LDAP_ADMIN_PASSWORD=admin \
-    LDAP_SEED_INTERNAL_LDIF_PATH=/config/ldif \
-    LDAP_SEED_INTERNAL_SCHEMA_PATH=/config/schema \
-    # Keep the bootstrap directory after the first start. Otherwise a restarted container fails
-    # to copy the seed schema into it and exits.
-    LDAP_REMOVE_CONFIG_AFTER_SETUP=false
-
-# Create source and destination directories for schema
-RUN mkdir -p /config/schema \
-    && mkdir -p /container/service/slapd/assets/config/bootstrap/schema/custom
+ENV OPENLDAP_BOOTSTRAP_ORGANIZATION="Test Org" \
+    OPENLDAP_BOOTSTRAP_SUFFIX="dc=csc,dc=fi" \
+    # The root DN is cn=admin,dc=csc,dc=fi. slapd compares a root password without a {SCHEME}
+    # prefix as cleartext: acceptable for this test-only mock.
+    OPENLDAP_BOOTSTRAP_DATA_ROOT_PASSWORD_HASHED="admin" \
+    OPENLDAP_BOOTSTRAP_SCHEMAS="core.ldif cosine.ldif inetorgperson.ldif rfc2307bis.ldif custom.ldif" \
+    # Listen on the standard port, as the 1.x image did, so that CSC_LDAP_HOST needs no port.
+    # Docker lets a non-root process bind it.
+    OPENLDAP_URLS="ldap://:389 ldapi:///"
 
 # Custom schema
-RUN cat <<'EOF' > /config/schema/custom.ldif
+RUN cat <<'EOF' > /etc/openldap/schema/custom.ldif
 dn: cn=custom,cn=schema,cn=config
 objectClass: olcSchemaConfig
 cn: custom
@@ -28,10 +28,8 @@ olcAttributeTypes: ( 1.3.6.1.4.1.99999.1.3 NAME 'CSCSPCommonStatus' DESC 'Common
 olcObjectClasses: ( 1.3.6.1.4.1.99999.2.2 NAME 'cscServiceProfile' DESC 'CSC Service Profile' SUP applicationProcess STRUCTURAL MAY ( CSCUserName $ CSCPrjNum $ CSCSPCommonStatus ) )
 EOF
 
-# Create test entries
-RUN mkdir -p /config/ldif
-
-RUN cat <<'EOF' > /config/ldif/entries.ldif
+# Test entries, added after the organization entry (00-organization.ldif)
+RUN cat <<'EOF' > /container/services/openldap-bootstrap/assets/ldif/data/custom/10-entries.ldif
 dn: ou=idm,dc=csc,dc=fi
 objectClass: organizationalUnit
 ou: idm
