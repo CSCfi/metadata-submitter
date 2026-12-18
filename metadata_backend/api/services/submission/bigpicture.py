@@ -443,6 +443,10 @@ class BigpictureObjectSubmissionService(ObjectSubmissionService):
             self._processor, require_clinical_landing_page=self._require_clinical_landing_page
         )
 
+        # A non-clinical dataset must not have DataCite XML.
+        if self._datacite_xml is not None and not is_clinical_policy(policy_processor(self._processor)):
+            raise UserException(f"A dataset with a non-clinical policy must not have a '{DATACITE_FILE}' file.")
+
     @override
     def prepare_create_submission(self, project_id: str, submission_id: str) -> Submission:
         """

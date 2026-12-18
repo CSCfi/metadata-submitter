@@ -189,14 +189,13 @@ def test_validate_documents_adds_missing_dataset_references(version):
     XmlObjectProcessor(dataset_processor.config, dataset_processor.xml)
 
 
-def _objects_without_landing_page(version: BigpictureVersion, *, clinical: bool) -> list[ObjectSubmission]:
+def _objects_without_landing_page(
+    version: BigpictureVersion, *, clinical: bool, is_datacite: bool = False
+) -> list[ObjectSubmission]:
     """BP objects without the landing page XML, or the dataset's reference to it."""
 
-    objects, _ = bp_objects(is_update=False, version=version)
-    objects = bp_objects_without_landing_page(objects)
-    if not clinical:
-        objects = _replace_object_document(objects, "policy.xml", "Clinical / Anonymized", "Non-Clinical / Obscured")
-    return objects
+    objects, _ = bp_objects(is_update=False, version=version, is_datacite=is_datacite, is_clinical=clinical)
+    return bp_objects_without_landing_page(objects)
 
 
 @pytest.mark.parametrize("require_clinical_landing_page", [True, False])
@@ -220,10 +219,38 @@ def test_validate_bigpicture_documents_without_landing_page(version, clinical, r
 def test_validate_bigpicture_documents_non_clinical_with_landing_page(version, require_clinical_landing_page):
     """A dataset with a non-clinical policy must not have a landing page, whether it is imported or not."""
 
-    objects, _ = bp_objects(is_update=False, version=version)
-    objects = _replace_object_document(objects, "policy.xml", "Clinical / Anonymized", "Non-Clinical / Obscured")
+    objects, _ = bp_objects(is_update=False, version=version, is_clinical=False)
     processor, _, _ = BigpictureObjectSubmissionService._create_processor(objects)
     assert processor.get_object_identifiers(BP_LANDING_PAGE_SCHEMA)
 
     with pytest.raises(UserException, match="non-clinical policy must not have a 'landing_page' metadata object"):
         validate_bigpicture_documents(processor, require_clinical_landing_page=require_clinical_landing_page)
+
+
+def _validate_documents(objects: list[ObjectSubmission]) -> None:
+    """Create the processor and run the service's document validation."""
+
+    service = object.__new__(BigpictureObjectSubmissionService)
+    service.create_processor(objects)
+    service.validate_documents()
+
+
+@pytest.mark.parametrize("version", [BigpictureVersion.V2_0, BigpictureVersion.V3_0])
+def test_validate_documents_non_clinical_with_datacite(version):
+    """A dataset with a non-clinical policy must not have DataCite XML."""
+
+    # Valid without DataCite XML.
+    _validate_documents(_objects_without_landing_page(version, clinical=False))
+
+    # Invalid with DataCite XML.
+    with pytest.raises(UserException, match="non-clinical policy must not have a 'datacite.xml' file"):
+        _validate_documents(_objects_without_landing_page(version, clinical=False, is_datacite=True))
+
+
+@pytest.mark.parametrize("version", [BigpictureVersion.V2_0, BigpictureVersion.V3_0])
+def test_validate_documents_clinical_with_datacite(version):
+    """A dataset with a clinical policy may have DataCite XML."""
+
+    # Valid with DataCite XML.
+    objects, _ = bp_objects(is_update=False, version=version, is_datacite=True)
+    _validate_documents(objects)

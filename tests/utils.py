@@ -97,14 +97,26 @@ TEST_KEYS_DIR = TEST_FILES_ROOT / "keys"
 BigpictureObjectNames = dict[str, dict[str, dict[str, str]]]
 
 
+# The type of dataset in the policy XML test files, and the value that makes it non-clinical.
+_BP_CLINICAL_POLICY = "Clinical / Anonymized"
+_BP_NON_CLINICAL_POLICY = "Non-Clinical / Obscured"
+
+
 def bp_objects(
-    is_update: bool, is_fix: bool = False, version: BigpictureVersion = BigpictureVersion.V2_0
+    is_update: bool,
+    is_fix: bool = False,
+    version: BigpictureVersion = BigpictureVersion.V2_0,
+    *,
+    is_datacite: bool = False,
+    is_clinical: bool = True,
 ) -> tuple[list[ObjectSubmission], dict[str, Path]]:
     """Get BP XML test files.
 
     :param is_update: If true then updated XML files are used.
     :param is_fix: If true then fixable XML files are used.
     :param version: The Bigpicture metadata version of the XML files.
+    :param is_datacite: If true then the ObjectSubmission list includes the Datacite XML file.
+    :param is_clinical: If false then the policy is changed from clinical to non-clinical.
     :return: ObjectSubmission list, and list of file names and paths.
     """
 
@@ -126,26 +138,30 @@ def bp_objects(
         # Use fixable files.
         files.update(xml_files(fix_dir))
 
-    # Changes other XML files except Datacite XML.
+    # The Datacite XML is included only if requested.
     objects: list[ObjectSubmission] = []
     for name, file in files.items():
-        if name != DATACITE_XML:
+        if is_datacite or name != DATACITE_XML:
             document = file.read_text(encoding="utf-8")
+            if not is_clinical and name == "policy.xml":
+                assert _BP_CLINICAL_POLICY in document, f"Expected '{_BP_CLINICAL_POLICY}' in {file}"
+                document = document.replace(_BP_CLINICAL_POLICY, _BP_NON_CLINICAL_POLICY)
             objects.append(ObjectSubmission(filename=file.name, document=document))
 
     return objects, files
 
 
 def bp_objects_with_dataset_id(
-    dataset_id: str, version: BigpictureVersion = BigpictureVersion.V2_0
+    dataset_id: str, version: BigpictureVersion = BigpictureVersion.V2_0, *, is_datacite: bool = False
 ) -> list[ObjectSubmission]:
     """Get BP XML test files with the dataset accession.
 
     :param dataset_id: The dataset accession.
     :param version: The Bigpicture metadata version of the XML files.
+    :param is_datacite: If true then the Datacite XML file is included.
     :return: ObjectSubmission list.
     """
-    objects, _ = bp_objects(is_update=False, version=version)
+    objects, _ = bp_objects(is_update=False, version=version, is_datacite=is_datacite)
     return [
         ObjectSubmission(
             filename=o.filename,
@@ -181,6 +197,8 @@ def _bp_submission_documents(
     is_update: bool = False,
     is_fix: bool = False,
     is_datacite: bool = False,
+    is_landing_page: bool = True,
+    is_clinical: bool = True,
     processor_callback: Callable[[XmlDocumentsProcessor], None] | None = None,
     version: BigpictureVersion = BigpictureVersion.V2_0,
 ) -> tuple[BigpictureObjectNames, dict[str, io.BytesIO]]:
@@ -193,11 +211,15 @@ def _bp_submission_documents(
     :param is_update: If true then updated XML files are used.
     :param is_fix: If true then fixable XML files are used.
     :param is_datacite: If true then returns the Datacite XML file.
+    :param is_landing_page: If false then leaves out the landing page XML file, and the dataset's reference to it.
+    :param is_clinical: If false then the policy is changed from clinical to non-clinical.
     :param version: The Bigpicture metadata version of the XML files.
     :return: object_names, and dictionary of file names and IO bytes.
     """
 
-    objects, files = bp_objects(is_update, is_fix, version)
+    objects, files = bp_objects(is_update, is_fix, version, is_clinical=is_clinical)
+    if not is_landing_page:
+        objects = bp_objects_without_landing_page(objects)
     processor, _, _ = BigpictureObjectSubmissionService._create_processor(objects)
 
     new_object_names: BigpictureObjectNames = {}
@@ -301,6 +323,8 @@ def _bp_submission_documents(
 def bp_submission_documents(
     *,
     is_datacite: bool,
+    is_landing_page: bool = True,
+    is_clinical: bool = True,
     is_fix: bool = False,
     object_names: BigpictureObjectNames | None = None,
     processor_callback: Callable[[XmlDocumentsProcessor], None] | None = None,
@@ -312,6 +336,8 @@ def bp_submission_documents(
     (e.g. the dataset alias, which is used as the submission name) are reused instead of regenerated.
 
     :param is_datacite: If true then returns the Datacite XML file.
+    :param is_landing_page: If false then leaves out the landing page XML file, and the dataset's reference to it.
+    :param is_clinical: If false then the policy is changed from clinical to non-clinical.
     :param is_fix: If true then fixable XML files are used.
     :param object_names: Reuse these object names instead of generating new ones.
     :param processor_callback: Callback to make changes to the XML documents.
@@ -324,6 +350,8 @@ def bp_submission_documents(
         is_update=False,
         is_fix=is_fix,
         is_datacite=is_datacite,
+        is_landing_page=is_landing_page,
+        is_clinical=is_clinical,
         processor_callback=processor_callback,
         version=version,
     )
