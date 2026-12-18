@@ -9,6 +9,7 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 
 ### Changed
 
+- (users) Reject DataCite XML in non-clinical Bigpicture submissions.
 - (admins) Audit records of API and sync requests have their caller field (`user_id` or `sync_client`) also when the request fails before authentication, as null.
 - `reencrypt-objects` writes back each object with `UPDATE ... WHERE object = :old` in its own transaction, so it holds at most one row lock and cannot deadlock with a server transaction. The update keeps `objects.modified`.
 - `AuditMiddleware` names the audit record's caller field from the request path (`audit_caller_fields()`), and an `AuthMiddleware` only sets the caller. An `AuthMiddleware` whose prefix is not audited fails at startup.
