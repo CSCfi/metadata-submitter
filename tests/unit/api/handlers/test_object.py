@@ -1153,15 +1153,8 @@ async def test_missing_landing_page_clinical_submission_bp(nbis_client, version)
 
     api_prefix_v1 = deployment_config().API_PREFIX_V1
 
-    def processor_callback(processor: XmlDocumentsProcessor):
-        # Remove the dataset's reference to the landing page (version 3.0).
-        for dataset_processor in processor.get_xml_object_processors(BP_DATASET_SCHEMA, BP_DATASET_PATH):
-            for elem in dataset_processor.xml.getroot().findall(".//LANDING_PAGE_REF"):
-                elem.getparent().remove(elem)
-
     # The test policy is clinical.
-    _, files = bp_submission_documents(is_datacite=True, processor_callback=processor_callback, version=version)
-    del files["landing_page.xml"]
+    _, files = bp_submission_documents(is_datacite=True, is_landing_page=False, version=version)
 
     file_data = prepare_file_data_bp(files)
     with patch_get_user_projects, patch_verify_user_project, patch_verify_user:
@@ -1171,6 +1164,37 @@ async def test_missing_landing_page_clinical_submission_bp(nbis_client, version)
         assert problem_json["detail"] == "User error"
         assert problem_json["errors"] == [
             "A dataset with a clinical policy must have a 'landing_page' metadata object."
+        ]
+
+
+@pytest.mark.parametrize("version", list(BigpictureVersion))
+async def test_update_non_clinical_with_datacite_submission_bp(nbis_client, version):
+    """Test that an update of a Bigpicture submission with a non-clinical policy must not have a DataCite XML."""
+
+    api_prefix_v1 = deployment_config().API_PREFIX_V1
+
+    def non_clinical_files(is_datacite: bool, object_names=None):
+        # A non-clinical dataset must not have a landing page.
+        object_names, files = bp_submission_documents(
+            is_datacite=is_datacite,
+            is_landing_page=False,
+            is_clinical=False,
+            object_names=object_names,
+            version=version,
+        )
+        return object_names, prepare_file_data_bp(files)
+
+    with patch_get_user_projects, patch_verify_user_project, patch_verify_user:
+        object_names, files = non_clinical_files(is_datacite=False)
+        response = nbis_client.post(f"{api_prefix_v1}/submit", files=files)
+        assert response.status_code == 200, response.text
+        submission_id = response.json()["submissionId"]
+
+        _, files = non_clinical_files(is_datacite=True, object_names=object_names)
+        response = nbis_client.patch(f"{api_prefix_v1}/submit/{submission_id}", files=files)
+        assert response.status_code == 400, response.text
+        assert response.json()["errors"] == [
+            "A dataset with a non-clinical policy must not have a 'datacite.xml' file."
         ]
 
 

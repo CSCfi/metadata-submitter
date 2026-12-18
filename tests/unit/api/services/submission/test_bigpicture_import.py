@@ -242,11 +242,7 @@ async def test_import_rejects_other_accessions(import_service, filename, old, ne
 
 
 async def test_import_rejects_datacite(import_service):
-    _, files = bp_objects(is_update=False)
-    objects = [
-        *bp_objects_with_dataset_id(_DATASET_ID),
-        ObjectSubmission(filename="datacite.xml", document=files["datacite.xml"].read_text()),
-    ]
+    objects = bp_objects_with_dataset_id(_DATASET_ID, is_datacite=True)
     with pytest.raises(UserException, match="DataCite XML is not supported"):
         await import_service().create(_USER, _USER, objects)
 

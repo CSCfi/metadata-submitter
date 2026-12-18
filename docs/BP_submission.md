@@ -73,7 +73,7 @@ Each XML file is recognised by its **file name**, so the uploaded files must be 
 are not used.
 
 The `landing_page.xml` is required if the dataset's policy is clinical (`type_of_dataset` in `policy.xml`), and
-not allowed if it is non-clinical.
+not allowed if it is non-clinical. The `datacite.xml` is not allowed if the policy is non-clinical.
 
 Example for the metadata standard version 2.0:
 
@@ -277,13 +277,15 @@ The response contains the submission ID. Publishing:
 1. Checks the Inbox: every data file named in the XML files must be present, and the dataset directory
    must not contain any other files, except in `LANDING_PAGE/`. Missing or unexpected files are listed in
    the error message.
-2. Registers a DOI for the dataset with DataCite and, for a dataset with a clinical policy, creates the
-   access application in REMS.
-3. Writes the Crypt4GH-encrypted metadata XML files to `DATASET_<SUBMISSION_ID>/METADATA/` and
-   `DATASET_<SUBMISSION_ID>/LANDING_PAGE/` in the Inbox. The landing page XML includes the DOI and REMS links.
-   The metadata XMLs, excluding the landing page XML, are ingested together with the data files in `IMAGES/`,
-   `ANNOTATIONS/`, `ONTOLOGIES/` and `ANNOTATION_TASKS/`. Files in `LANDING_PAGE/` are not ingested. The private
-   metadata XMLs (`organisation.xml`, `rems.xml` and `datacite.xml`) are not written to the Inbox nor ingested.
+2. For a dataset with a clinical policy, registers a DOI with DataCite, if the submission has a
+   `datacite.xml`, and creates the access application in REMS. A dataset with a non-clinical policy has
+   neither a DOI nor a REMS access application.
+3. Writes the Crypt4GH-encrypted metadata XML files to `DATASET_<SUBMISSION_ID>/METADATA/` in the Inbox and,
+   for a dataset with a clinical policy, the landing page XML, with the DOI and REMS links, to
+   `DATASET_<SUBMISSION_ID>/LANDING_PAGE/`. The metadata XMLs, excluding the landing page XML, are ingested
+   together with the data files in `IMAGES/`, `ANNOTATIONS/`, `ONTOLOGIES/` and `ANNOTATION_TASKS/`. Files in
+   `LANDING_PAGE/` are not ingested. The private metadata XMLs (`organisation.xml`, `rems.xml` and
+   `datacite.xml`) are not written to the Inbox nor ingested.
 4. Marks the submission published.
 
 After the request returns, the data and metadata files are ingested into SDA and the dataset is
