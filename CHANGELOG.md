@@ -9,6 +9,9 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 
 ### Changed
 
+- (admins) The documentation describes the supported ways to create and migrate the schema, and that the API's database user owns it.
+- (admins) With DATABASE_MIGRATE=true, the server does not start if the database has the tables but records no schema version. Record the version with `admin database stamp`. `admin database upgrade` refuses such a database too.
+- The Docker build context excludes `.env` and local tool files.
 - (users) Reject DataCite XML in non-clinical Bigpicture submissions.
 - (admins) Audit records of API and sync requests have their caller field (`user_id` or `sync_client`) also when the request fails before authentication, as null.
 - `reencrypt-objects` writes back each object with `UPDATE ... WHERE object = :old` in its own transaction, so it holds at most one row lock and cannot deadlock with a server transaction. The update keeps `objects.modified`.
@@ -19,6 +22,8 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 
 ### Removed
 
+- (admins) The make db_upgrade and db_stamp targets. Use `admin database upgrade` and `admin database stamp` instead.
+- The unused `/app/uv` entry from the server image's PATH.
 - `tests/test_files/keys/jwks.json`. The unit tests generate a new DPoP key.
 - The dev image no longer contains the DPoP private key, so changing the key no longer needs a rebuild.
 
@@ -28,12 +33,21 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 
 ### Fixed
 
+- (users) Bigpicture 3.0 policies use the allowed geographical distribution values of the v3.0.0 metadata standard, and 2.0 policies accept only the 2.0 values.
+- Merge request pipelines run the unit and integration tests when only code under metadata_backend changes. Until now such merge requests skipped them.
+- create.sql includes the indexes of migration 20261203_01.
 - (admins) `reencrypt-objects` can run while the server is running without blocking or aborting server writes. Objects the server changes or deletes meanwhile are skipped and counted, not overwritten. To change the key, configure the server with the new key first, then run the command with the same settings.
 - (users) `docs/BP_sync.md` says that every request under `/sync` returns 401 when `SYNC_CLIENTS` is unset.
 
 ### Added
 
+- (admins) The admin CLI is installed as the `admin` command, which is on the PATH in the server image, with new commands `database create`, `database upgrade` and `database stamp [version]`.
+- An integration test that checks create.sql against the models, and shared SQLite test helpers for the schema tests.
 - (admins) `move-submission` writes a `submission.move` audit record to the command's output, with the operating system user as `operator`. It is a hint from the environment, not an authenticated identity, and is null in some containers. Capture the output to keep it.
+
+### Deprecated
+
+- (admins) Creating the tables with create.sql. It is kept as a readable record of the schema. Tables created with it must be stamped with `admin database stamp` before they can be migrated.
 
 ## [2026.12.0] - 2026-12-08
 
