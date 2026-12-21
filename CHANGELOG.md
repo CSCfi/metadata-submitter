@@ -33,6 +33,7 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 
 ### Fixed
 
+- (users) Publishing a submission whose REMS catalogue item title would be over 256 characters failed with a server error after the DOI was registered. Publishing now refuses it before anything is registered, and the error says how many characters the submission title (SD) or dataset alias (Bigpicture) may have.
 - (users) Bigpicture 3.0 policies use the allowed geographical distribution values of the v3.0.0 metadata standard, and 2.0 policies accept only the 2.0 values.
 - Merge request pipelines run the unit and integration tests when only code under metadata_backend changes. Until now such merge requests skipped them.
 - create.sql includes the indexes of migration 20261203_01.
@@ -41,6 +42,7 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 
 ### Added
 
+- The REMS integration tests and a new Bigpicture dataset test check that non-ASCII letters, punctuation and symbols are accepted and returned unchanged.
 - (admins) The admin CLI is installed as the `admin` command, which is on the PATH in the server image, with new commands `database create`, `database upgrade` and `database stamp [version]`.
 - An integration test that checks create.sql against the models, and shared SQLite test helpers for the schema tests.
 - (admins) `move-submission` writes a `submission.move` audit record to the command's output, with the operating system user as `operator`. It is a hint from the environment, not an authenticated identity, and is null in some containers. Capture the output to keep it.
