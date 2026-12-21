@@ -4,8 +4,9 @@ import uuid
 
 import pytest
 
-from metadata_backend.api.exceptions import UserException
+from metadata_backend.api.exceptions import ServiceHandlerSystemException, UserException
 from metadata_backend.api.models.rems import (
+    REMS_MAX_TITLE_LENGTH,
     RemsCatalogueItemLocalization,
     RemsLicense,
     RemsLicenseLocalization,
@@ -23,6 +24,17 @@ from metadata_backend.services.rems_service import REMS_LICENSE_TYPE_TEXT, RemsS
 
 ORGANISATION = RemsOrganization(
     id="nbn", name={"fi": "NBN", "en": "NBN", "sv": "NBN"}, short_name={"fi": "NBN", "en": "NBN", "sv": "NBN"}
+)
+
+
+# A REMS title that REMS must return unchanged: every ASCII, Finnish and Swedish letter, the other letters of
+# European languages written in the Latin alphabet, such as French, German, Spanish and Polish, in upper and lower
+# case, and common punctuation and symbols outside ASCII.
+NON_ASCII_REMS_TITLE = (
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZÅÄÖŠŽabcdefghijklmnopqrstuvwxyzåäöšž"
+    "ÀÁÂÃÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕØÙÚÛÜÝÞŸẞŒàáâãæçèéêëìíîïðñòóôõøùúûüýþÿßœ"
+    "ĂĄĆČĎĐĘĚĞİĹĽŁŃŇŐŔŘŚŞȘŤȚŮŰŹŻăąćčďđęěğıĺľłńňőŕřśşșťțůűźż"
+    "‘’“”–—…«»¿¡€£©®™°±×µ§½"
 )
 
 
@@ -65,7 +77,9 @@ async def test_get_or_create_license(secret_env):
     service = RemsServiceHandler()
 
     localizations = {
-        "en": RemsLicenseLocalization(title=f"test_{uuid.uuid4()}", textcontent="test license text content"),
+        "en": RemsLicenseLocalization(
+            title=f"test_{uuid.uuid4()} {NON_ASCII_REMS_TITLE}", textcontent=f"License text: {NON_ASCII_REMS_TITLE}"
+        ),
     }
 
     # No license matches the localizations, so one is created.
@@ -226,7 +240,7 @@ async def test_create_catalogue_item(secret_env):
     doi = create_doi()
     resource_id = await handler.create_resource(organization_id="nbn", license_ids=[1], resid=doi)
 
-    title = f"test_{uuid.uuid4()}"
+    title = f"test_{uuid.uuid4()} {NON_ASCII_REMS_TITLE}"
     discovery_url = discovery_config().DISCOVERY_URL.format(id=doi)
     item_id = await handler.create_catalogue_item(
         organization_id="nbn", workflow_id=1, resource_id=resource_id, title=title, discovery_url=discovery_url
@@ -257,13 +271,46 @@ async def test_edit_catalogue_item(secret_env):
     item = await handler.get_catalogue_item(item_id)
     assert item.localizations == {"en": RemsCatalogueItemLocalization(title="old", discovery_url=discovery_url)}
 
-    title = f"test_{uuid.uuid4()}"
+    title = f"test_{uuid.uuid4()} {NON_ASCII_REMS_TITLE}"
     await handler.edit_catalogue_item(
         item, {"en": RemsCatalogueItemLocalization(title=title, discovery_url=discovery_url)}
     )
 
     item = await handler.get_catalogue_item(item_id)
     assert item.localizations == {"en": RemsCatalogueItemLocalization(title=title, discovery_url=discovery_url)}
+
+
+async def test_catalogue_item_title_length_limit(secret_env):
+    """Test that REMS accepts a catalogue item title of REMS_MAX_TITLE_LENGTH characters, and refuses a longer one.
+
+    REMS counts Unicode code points: a character outside the Basic Multilingual Plane, such as an emoji, counts as one
+    character, although a Java string counts it as two.
+    """
+
+    handler = RemsServiceHandler()
+
+    doi = create_doi()
+    resource_id = await handler.create_resource(organization_id="nbn", license_ids=[1], resid=doi)
+    discovery_url = discovery_config().DISCOVERY_URL.format(id=doi)
+    item_id = await handler.create_catalogue_item(
+        organization_id="nbn", workflow_id=1, resource_id=resource_id, title="old", discovery_url=discovery_url
+    )
+
+    async def edit_title(title: str) -> None:
+        item = await handler.get_catalogue_item(item_id)
+        await handler.edit_catalogue_item(
+            item, {"en": RemsCatalogueItemLocalization(title=title, discovery_url=discovery_url)}
+        )
+
+    # The longest titles are accepted and returned unchanged, also with an emoji as the last character.
+    for title in ("ä" * REMS_MAX_TITLE_LENGTH, "ä" * (REMS_MAX_TITLE_LENGTH - 1) + "\N{GRINNING FACE}"):
+        await edit_title(title)
+        item = await handler.get_catalogue_item(item_id)
+        assert item.localizations["en"].title == title
+
+    # A longer title is refused.
+    with pytest.raises(ServiceHandlerSystemException):
+        await edit_title("ä" * (REMS_MAX_TITLE_LENGTH + 1))
 
 
 async def test_edit_catalogue_item_keeps_categories_and_languages(secret_env):
@@ -297,14 +344,14 @@ async def test_edit_catalogue_item_keeps_categories_and_languages(secret_env):
     assert [category.id for category in item.categories] == [category_id]
 
     await handler.edit_catalogue_item(
-        item, {"fi": RemsCatalogueItemLocalization(title="uusi", discovery_url=discovery_url)}
+        item, {"fi": RemsCatalogueItemLocalization(title=f"uusi {NON_ASCII_REMS_TITLE}", discovery_url=discovery_url)}
     )
 
     item = await handler.get_catalogue_item(item_id)
     assert [category.id for category in item.categories] == [category_id]
     assert item.localizations == {
         "en": RemsCatalogueItemLocalization(title="old", discovery_url=discovery_url),
-        "fi": RemsCatalogueItemLocalization(title="uusi", discovery_url=discovery_url),
+        "fi": RemsCatalogueItemLocalization(title=f"uusi {NON_ASCII_REMS_TITLE}", discovery_url=discovery_url),
     }
 
 

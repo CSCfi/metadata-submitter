@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, ClassVar, Iterable, Sequence, override
 from ...helpers.logger import LOG
 from ..exceptions import UserException
 from ..models.models import File, Registration
+from ..models.rems import REMS_MAX_TITLE_LENGTH
 from ..models.submission import Rems, Submission, SubmissionWorkflow
 from ..processors.xml.bigpicture import BP_POLICY_OBJECT_TYPE
 from ..processors.xml.datacite import DATACITE_OBJECT_TYPE, DATACITE_SCHEMA
@@ -112,6 +113,17 @@ class SubmissionWorkflowProfile(ABC):
         :param submission: The submission.
         :param rems: The REMS metadata.
         :returns: The registration title.
+        """
+
+    @abstractmethod
+    def check_rems_title(self, submission: Submission, rems: Rems) -> None:
+        """
+        Check that the registration title fits in a REMS catalogue item title.
+
+        :param submission: The submission.
+        :param rems: The REMS metadata.
+        :raises UserException: If the title is too long. The message names the field the user writes, and how
+            many characters it may have.
         """
 
     @abstractmethod
@@ -240,6 +252,14 @@ class SDSubmissionWorkflow(SubmissionWorkflowProfile):
         return submission.title
 
     @override
+    def check_rems_title(self, submission: Submission, rems: Rems) -> None:
+        if len(submission.title) > REMS_MAX_TITLE_LENGTH:
+            raise UserException(
+                f"The submission title is {len(submission.title)} characters long, but it may have at most "
+                f"{REMS_MAX_TITLE_LENGTH}, since it is the title of the dataset in REMS."
+            )
+
+    @override
     def discovery_id(self, submission: Submission, registration: Registration) -> str:
         # Use Metax id if available. Otherwise use DOI, and if that is not available,
         # use the submission id.
@@ -282,12 +302,28 @@ class FegaSubmissionWorkflow(XmlSubmissionWorkflowProfile):
         raise UserException(f"Unsupported workflow: {self.workflow.value}")
 
     @override
+    def check_rems_title(self, submission: Submission, rems: Rems) -> None:
+        raise UserException(f"Unsupported workflow: {self.workflow.value}")
+
+    @override
     def discovery_id(self, submission: Submission, registration: Registration) -> str:
         raise UserException(f"Unsupported workflow: {self.workflow.value}")
 
     @override
     def rems_resource_id(self, submission: Submission, registration: Registration) -> str:
         raise UserException(f"Unsupported workflow: {self.workflow.value}")
+
+
+def _bp_rems_title_after_alias(submission: Submission, rems: Rems) -> str:
+    """The part of a Bigpicture REMS catalogue item title that follows the dataset alias.
+
+    The title is "<dataset alias> (<REMS organisation id>, <dataset id>)".
+
+    :param submission: The submission. Its name is the dataset alias, and its id the dataset id.
+    :param rems: The REMS metadata.
+    :returns: " (<REMS organisation id>, <dataset id>)"
+    """
+    return f" ({rems.organizationId}, {submission.submissionId})"
 
 
 class BigpictureSubmissionWorkflow(XmlSubmissionWorkflowProfile):
@@ -382,11 +418,21 @@ class BigpictureSubmissionWorkflow(XmlSubmissionWorkflowProfile):
 
     @override
     def registration_title(self, submission: Submission, rems: Rems) -> str:
-        # The REMS catalogue item title format is:
-        # <dataset short name> (<REMS organisation id>, <dataset id>).
-        # The dataset short name, and dataset id are available from submission
-        # name and id, respectively.
-        return f"{submission.name} ({rems.organizationId}, {submission.submissionId})"
+        # The REMS catalogue item title is "<dataset alias> (<REMS organisation id>, <dataset id>)".
+        return submission.name + _bp_rems_title_after_alias(submission, rems)
+
+    @override
+    def check_rems_title(self, submission: Submission, rems: Rems) -> None:
+        # The REMS title is "<dataset alias> (<REMS organisation id>, <dataset id>)". Only the alias is written by
+        # the user, so the alias is checked against what is left of the limit after the rest of the title.
+        alias = submission.name
+        max_alias_length = REMS_MAX_TITLE_LENGTH - len(_bp_rems_title_after_alias(submission, rems))
+        if len(alias) > max_alias_length:
+            raise UserException(
+                f"The dataset alias is {len(alias)} characters long, but it may have at most "
+                f"{max_alias_length}, since the title of the dataset in REMS is made of the alias, the REMS "
+                f"organisation id '{rems.organizationId}' and the dataset id."
+            )
 
     @override
     def discovery_id(self, submission: Submission, registration: Registration) -> str:

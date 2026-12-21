@@ -15,6 +15,11 @@ class RemsLicenseLocalization(BaseModel):
     textcontent: str
 
 
+# The longest catalogue item title REMS accepts, in characters (Unicode code points). REMS refuses a longer one
+# with an unexplained server error.
+REMS_MAX_TITLE_LENGTH = 256
+
+
 class RemsCatalogueItemLocalization(BaseModel):
     """REMS catalogue item localisation."""
 

@@ -124,16 +124,20 @@ class PublishAPIHandler(RESTAPIHandler):
         """
         return await workflow_profile(submission.workflow).is_published_to_rems(self._services, submission)
 
-    async def _check_rems_license(self, submission: Submission, rems: Rems) -> None:
-        """Check that the REMS license can be created.
+    async def _check_rems(self, submission: Submission, rems: Rems) -> None:
+        """Check that the submission can be published to REMS.
 
         :param submission: The submission.
         :param rems: The REMS metadata.
-        :raises UserException: if the REMS license cannot be created.
+        :raises UserException: if the REMS catalogue item title is too long, or the REMS license cannot be created.
         """
 
         if not await self._is_published_to_rems(submission):
             return
+
+        # REMS refuses a catalogue item title that is too long with an unexplained server error, so the title is
+        # checked before anything is registered.
+        workflow_profile(submission.workflow).check_rems_title(submission, rems)
 
         if not rems.licenses and self._services.license_provider is not None:
             await self._services.license_provider.get_license(submission)
@@ -380,8 +384,8 @@ class PublishAPIHandler(RESTAPIHandler):
         # rather than registering another DOI, Metax dataset or REMS resource.
 
         if deployment_config().ALLOW_REGISTRATION:
-            # Check REMS license creation before the DOI is registered.
-            await self._check_rems_license(submission, rems)
+            # Check that the submission can be published to REMS before the DOI is registered.
+            await self._check_rems(submission, rems)
             await self._register_submission(submission, datacite, rems)
 
         # Finish publishing after registrations.
