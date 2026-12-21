@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """
-Metadata submitter admin CLI. Reads the same environment variables as the server.
+Metadata submitter admin CLI, installed as admin. Reads the same environment variables as the server.
 
-    python -m metadata_backend.scripts.admin reencrypt-objects
-    python -m metadata_backend.scripts.admin move-submission <submission_id> <target_project_id>
+    admin reencrypt-objects
+    admin move-submission <submission_id> <target_project_id>
+    admin database create
+    admin database upgrade
+    admin database stamp [<version>]
 """
 
 import argparse
@@ -15,15 +18,21 @@ from typing import Any, cast
 
 from sqlalchemy import CursorResult, select, update
 
-from metadata_backend.api.exceptions import AppException
+from metadata_backend.api.exceptions import AppException, UserException
 from metadata_backend.api.services.openbao import OpenBaoService
 from metadata_backend.database.postgres.models import ObjectEntity
 from metadata_backend.database.postgres.repositories.object import ObjectRepository
 from metadata_backend.database.postgres.repositories.submission import SubmissionRepository
 from metadata_backend.database.postgres.repository import (
+    ERROR_NO_TABLES,
     SessionFactory,
+    check_stamp,
     create_engine,
+    create_schema,
     create_session_factory,
+    latest_revision,
+    migrate_schema,
+    stamp_schema,
     transaction,
 )
 from metadata_backend.database.postgres.services.object import decode_object, encode_object
@@ -32,6 +41,21 @@ from metadata_backend.helpers.logger import LOG, audit_event
 
 # How many objects are read into memory at a time.
 BATCH = 500
+
+# Why a database that already has the server's tables is not created again.
+ERROR_HAS_TABLES = "The database already has the server's tables. Upgrade them with 'database upgrade'."
+
+# Shown before the latest schema version is recorded.
+STAMP_LATEST_WARNING = (
+    "The tables match the latest schema. Schema version {revision} will be recorded without changing them."
+)
+
+# Shown before an older schema version is recorded.
+STAMP_REVISION_WARNING = (
+    "Schema version {revision} will be recorded without changing the tables. The tables cannot be checked "
+    "against an older version, so confirm only if they are exactly those of version {revision}. "
+    "'database upgrade' will then apply only the migrations after it and will not correct any other difference."
+)
 
 
 def _operator() -> str | None:
@@ -191,6 +215,52 @@ async def move_submission(submission_id: str, target_project_id: str) -> Submiss
     return move
 
 
+# Unlike the commands that read or change stored data, the database commands do not connect through
+# create_engine, which would create the tables of a database that has none.
+
+
+def create_database() -> None:
+    """Create the tables with the latest schema, as the server does when it first starts."""
+
+    if not create_schema():
+        raise UserException(ERROR_HAS_TABLES)
+    LOG.info("The database tables were created with the latest schema.")
+
+
+def upgrade_database() -> None:
+    """Apply the database migrations that the database does not yet have."""
+
+    if not migrate_schema():
+        raise UserException(ERROR_NO_TABLES)
+    LOG.info("The database has been upgraded to the latest schema.")
+
+
+def stamp_database(revision: str | None = None) -> bool:
+    """
+    Record an Alembic revision, the latest by default, without changing the tables.
+
+    Runs the checks of check_stamp, asks the operator to confirm by typing the revision, and records it
+    with stamp_schema, which runs the checks again.
+
+    :param revision: The Alembic revision to record, or None for the latest.
+    :returns: True if the revision was recorded, False if the operator aborted it.
+    :raises UserException: If any of the checks of check_stamp fails.
+    """
+    latest = latest_revision()
+    revision = revision or latest
+    check_stamp(revision)
+
+    warning = STAMP_LATEST_WARNING if revision == latest else STAMP_REVISION_WARNING
+    if not _confirm(warning.format(revision=revision), revision):
+        LOG.info("Aborted, nothing was changed.")
+        return False
+
+    # The database is checked again in the transaction that records the version.
+    stamp_schema(revision)
+    LOG.info("The database has been stamped with schema version %s. Its tables were not changed.", revision)
+    return True
+
+
 def main() -> None:
     """Run the admin command given on the command line."""
     parser = argparse.ArgumentParser(description="Metadata submitter admin CLI.")
@@ -218,6 +288,28 @@ def main() -> None:
         "target_project_id", help="The project the submission is moved to, or in the Bigpicture workflow the user."
     )
 
+    database_parser = commands.add_parser("database", help="Create, upgrade or stamp the database schema.")
+    database_commands = database_parser.add_subparsers(dest="database_command", required=True)
+
+    database_commands.add_parser(
+        "create",
+        help="Create the database tables with the latest schema. The database must have none of the tables.",
+    )
+
+    database_commands.add_parser(
+        "upgrade",
+        help="Upgrade the database tables to the latest schema. A schema version must be recorded.",
+    )
+
+    stamp_help = (
+        "Record a schema version, the latest by default, without changing the tables. "
+        "No version may be recorded yet. Asks for confirmation."
+    )
+    stamp_parser = database_commands.add_parser("stamp", help=stamp_help, description=stamp_help)
+    stamp_parser.add_argument(
+        "revision", nargs="?", metavar="version", help="The schema version to record. Defaults to the latest."
+    )
+
     args = parser.parse_args()
 
     try:
@@ -225,6 +317,13 @@ def main() -> None:
             asyncio.run(reencrypt_objects())
         elif args.command == "move-submission":
             asyncio.run(move_submission(args.submission_id, args.target_project_id))
+        elif args.command == "database":
+            if args.database_command == "create":
+                create_database()
+            elif args.database_command == "upgrade":
+                upgrade_database()
+            elif args.database_command == "stamp":
+                stamp_database(args.revision)
     except AppException as ex:
         # A refused command is reported without a traceback.
         parser.exit(1, f"Error: {ex}\n")

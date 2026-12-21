@@ -25,7 +25,7 @@ Each Data User processing Data must:
             </STRING_ATTRIBUTE>
             <STRING_ATTRIBUTE>
                 <TAG>allowed_geographical_distribution</TAG>
-                <VALUE>Countries with GDPR adequacy (including UK)</VALUE>
+                <VALUE>Countries with GDPR adequacy (including the EU and EEA countries as well as UK, etc)</VALUE>
             </STRING_ATTRIBUTE>
             <STRING_ATTRIBUTE>
                 <TAG>duration_of_access</TAG>

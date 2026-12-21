@@ -35,6 +35,8 @@ CREATE INDEX ix_submissions_modified ON submissions (modified);
 CREATE INDEX ix_submissions_created ON submissions (created);
 CREATE INDEX ix_submissions_is_published ON submissions (is_published);
 CREATE INDEX ix_submissions_is_ingested ON submissions (is_ingested);
+CREATE INDEX ix_submissions_published ON submissions (published);
+CREATE UNIQUE INDEX uq_submissions_submission_name ON submissions (project_id, name);
 
 CREATE TABLE objects (
 	object_id VARCHAR(128) NOT NULL,
@@ -53,6 +55,7 @@ CREATE TABLE objects (
 CREATE INDEX ix_objects_created ON objects (created);
 CREATE INDEX ix_objects_submission_id ON objects (submission_id);
 CREATE INDEX ix_objects_modified ON objects (modified);
+CREATE UNIQUE INDEX uq_objects_object_name ON objects (project_id, object_type, name);
 
 CREATE TABLE dispatches (
 	submission_id VARCHAR(128) NOT NULL,

@@ -109,6 +109,16 @@ def _example_documents_processor(version: BigpictureVersion) -> XmlStringDocumen
     return XmlStringDocumentsProcessor(BP_XML_OBJECT_CONFIGS[version], documents)
 
 
+# The allowed geographical distributions of the metadata standard v2.0.0, other than Worldwide.
+_ALLOWED_GEOGRAPHICAL_DISTRIBUTION_EU_EEA_2_0 = "European Union and EEA countries"
+_ALLOWED_GEOGRAPHICAL_DISTRIBUTION_GDPR_ADEQUACY_2_0 = "Countries with GDPR adequacy"
+
+# The allowed geographical distributions of the metadata standard v3.0.0, other than Worldwide.
+_ALLOWED_GEOGRAPHICAL_DISTRIBUTION_EU_EEA_3_0 = "European Union and EEA countries (N.B. excluding the UK)"
+_ALLOWED_GEOGRAPHICAL_DISTRIBUTION_GDPR_ADEQUACY_3_0 = (
+    "Countries with GDPR adequacy (including the EU and EEA countries as well as UK, etc)"
+)
+
 _EXPECTED_REMS_LICENSE_TITLE = "HUS policy"
 # The license created from the 3.0 metadata standard policy. Modified in _expected_license_text to create a license
 # from the 2.0 metadata standard policy.
@@ -129,7 +139,7 @@ Use restrictions defined in informed consent form: A placeholder value.
 
 Custom use restrictions: A placeholder value.
 
-Allowed geographical distribution: Countries with GDPR adequacy (including UK)
+Allowed geographical distribution: Countries with GDPR adequacy (including the EU and EEA countries as well as UK, etc)
 
 Duration of access: Limited to the IMI Bigpicture project term
 
@@ -155,13 +165,13 @@ def _expected_license_text(version: BigpictureVersion) -> str:
     The 2.0 and 3.0 example policies differ in two ways. The duration is given as
     duration_of_use in 2.0 and as duration_of_access in 3.0, but the license writes both
     as "Duration of access". The allowed geographical distribution is "Countries with GDPR
-    adequacy" in 2.0 and "Countries with GDPR adequacy (including UK)" in 3.0, and only this
-    value differs between the two licenses.
+    adequacy" in 2.0 and "Countries with GDPR adequacy (including the EU and EEA countries as
+    well as UK, etc)" in 3.0, and only this value differs between the two licenses.
     """
 
     if version == BigpictureVersion.V2_0:
         return _EXPECTED_REMS_LICENSE_TEXT.replace(
-            "Countries with GDPR adequacy (including UK)", "Countries with GDPR adequacy"
+            _ALLOWED_GEOGRAPHICAL_DISTRIBUTION_GDPR_ADEQUACY_3_0, _ALLOWED_GEOGRAPHICAL_DISTRIBUTION_GDPR_ADEQUACY_2_0
         )
     return _EXPECTED_REMS_LICENSE_TEXT
 
@@ -268,34 +278,34 @@ def test_normalise_policy_attributes(tag, value, expected_tag, expected_value, v
         (
             BigpictureVersion.V3_0,
             "allowed_geographical_distribution",
-            "countries with GDPR adequacy (including uk)",
+            _ALLOWED_GEOGRAPHICAL_DISTRIBUTION_GDPR_ADEQUACY_3_0.upper(),
             "allowed_geographical_distribution",
-            "Countries with GDPR adequacy (including UK)",
+            _ALLOWED_GEOGRAPHICAL_DISTRIBUTION_GDPR_ADEQUACY_3_0,
+        ),
+        (
+            BigpictureVersion.V3_0,
+            "allowed_geographical_distribution",
+            _ALLOWED_GEOGRAPHICAL_DISTRIBUTION_EU_EEA_3_0.upper(),
+            "allowed_geographical_distribution",
+            _ALLOWED_GEOGRAPHICAL_DISTRIBUTION_EU_EEA_3_0,
         ),
         (
             BigpictureVersion.V2_0,
             "allowed_geographical_distribution",
-            "countries with GDPR adequacy",
+            _ALLOWED_GEOGRAPHICAL_DISTRIBUTION_GDPR_ADEQUACY_2_0.upper(),
             "allowed_geographical_distribution",
-            "Countries with GDPR adequacy",
+            _ALLOWED_GEOGRAPHICAL_DISTRIBUTION_GDPR_ADEQUACY_2_0,
         ),
-        # A 2.0 policy given the 3.0 TAG and value has them written as in 2.0.
+        # A 2.0 policy given the 3.0 TAG has it written as in 2.0.
         (BigpictureVersion.V2_0, "Duration Of Access", "UNLIMITED  TIME", "duration_of_use", "Unlimited time"),
-        (
-            BigpictureVersion.V2_0,
-            "allowed_geographical_distribution",
-            "countries with GDPR adequacy (including uk)",
-            "allowed_geographical_distribution",
-            "Countries with GDPR adequacy",
-        ),
         # The TAG and value of another version are left for the validation to report.
         (BigpictureVersion.V3_0, "Duration Of Use", "UNLIMITED  TIME", "Duration Of Use", "UNLIMITED  TIME"),
         (
             BigpictureVersion.V3_0,
             "allowed_geographical_distribution",
-            "countries with GDPR adequacy",
+            _ALLOWED_GEOGRAPHICAL_DISTRIBUTION_GDPR_ADEQUACY_2_0.upper(),
             "allowed_geographical_distribution",
-            "countries with GDPR adequacy",
+            _ALLOWED_GEOGRAPHICAL_DISTRIBUTION_GDPR_ADEQUACY_2_0.upper(),
         ),
     ],
 )
@@ -313,6 +323,60 @@ def test_normalise_policy_attributes_version(version, tag, value, expected_tag, 
 @pytest.mark.parametrize("version", list(BigpictureVersion))
 def test_validate_policy_attributes(version):
     validate_policy_attributes(_example_policy_processor(version), version)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        _ALLOWED_GEOGRAPHICAL_DISTRIBUTION_EU_EEA_2_0,
+        _ALLOWED_GEOGRAPHICAL_DISTRIBUTION_GDPR_ADEQUACY_2_0,
+        "Worldwide",
+    ],
+)
+def test_validate_policy_attributes_geographical_distribution_2_0(value):
+    """A 2.0 policy accepts the allowed geographical distributions of the metadata standard v2.0.0."""
+
+    version = BigpictureVersion.V2_0
+    validate_policy_attributes(_example_policy_processor(version, allowed_geographical_distribution=value), version)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        _ALLOWED_GEOGRAPHICAL_DISTRIBUTION_EU_EEA_3_0,
+        _ALLOWED_GEOGRAPHICAL_DISTRIBUTION_GDPR_ADEQUACY_3_0,
+        "Worldwide",
+    ],
+)
+def test_validate_policy_attributes_geographical_distribution_3_0(value):
+    """A 3.0 policy accepts the allowed geographical distributions of the metadata standard v3.0.0."""
+
+    validate_policy_attributes(
+        _example_policy_processor(allowed_geographical_distribution=value), BigpictureVersion.V3_0
+    )
+
+
+@pytest.mark.parametrize("version", list(BigpictureVersion))
+@pytest.mark.parametrize(
+    "value",
+    ["European Union and EEA countries (N.B. excl UK)", "Countries with GDPR adequacy (including UK)"],
+)
+def test_validate_policy_attributes_geographical_distribution_not_in_standard(value, version):
+    """A geographical distribution written otherwise than in the metadata standard is rejected."""
+
+    with pytest.raises(UserException, match="'allowed_geographical_distribution' has value"):
+        validate_policy_attributes(_example_policy_processor(version, allowed_geographical_distribution=value), version)
+
+
+@pytest.mark.parametrize(
+    "value", [_ALLOWED_GEOGRAPHICAL_DISTRIBUTION_EU_EEA_3_0, _ALLOWED_GEOGRAPHICAL_DISTRIBUTION_GDPR_ADEQUACY_3_0]
+)
+def test_validate_policy_attributes_geographical_distribution_3_0_in_2_0(value):
+    """A 2.0 policy does not accept the geographical distributions of 3.0."""
+
+    version = BigpictureVersion.V2_0
+    with pytest.raises(UserException, match="must be one of: European Union and EEA countries, Countries with GDPR"):
+        validate_policy_attributes(_example_policy_processor(version, allowed_geographical_distribution=value), version)
 
 
 def test_validate_policy_attributes_tag_of_another_version():
@@ -372,18 +436,16 @@ def test_create_policy_license(values, title, version):
     assert localization.textcontent == _expected_license_text(version)
 
 
-def test_create_policy_license_2_0_with_3_0_spellings():
+def test_create_policy_license_2_0_with_3_0_tag():
     """
-    A 2.0 policy given the 3.0 TAG and values creates the 2.0 license.
+    A 2.0 policy given the 3.0 TAG creates the 2.0 license.
 
-    Releases 2026.9.1 and 2026.10.0 stored 2.0 policies normalised to the 3.0 spellings,
-    and they are read back as 2.0 when the submission is published.
+    Releases 2026.9.1 and 2026.10.0 stored 2.0 policies normalised to the 3.0 TAG, and they
+    are read back as 2.0 when the submission is published.
     """
 
     version = BigpictureVersion.V2_0
-    processor = _example_policy_processor(
-        version, allowed_geographical_distribution="Countries with GDPR adequacy (including UK)"
-    )
+    processor = _example_policy_processor(version)
     tag = processor.xml.getroot().find('.//STRING_ATTRIBUTE[TAG="duration_of_use"]/TAG')
     assert tag is not None
     tag.text = "duration_of_access"

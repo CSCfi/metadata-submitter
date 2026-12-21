@@ -84,6 +84,7 @@ dev = [
 
 [project.scripts]
 metadata_submitter = "metadata_backend.server:main"
+admin = "metadata_backend.scripts.admin:main"
 
 [project.urls]
 Source = "https://github.com/CSCfi/metadata_submitter"

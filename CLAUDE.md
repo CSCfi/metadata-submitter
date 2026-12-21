@@ -26,21 +26,24 @@ source .venv/bin/activate
 # Integration tests exactly as CI runs them: inside the runner container, with its environment
 docker compose -f docker-compose.yml --env-file tests/integration/.env --profile ci run --build integration-test-runner
 
-# Admin CLI (metadata_backend/scripts/admin.py). Reads the same environment variables as the server.
+# Admin CLI (metadata_backend/scripts/admin.py), installed as admin. Reads the same environment variables
+# as the server.
 # Re-encrypt every stored metadata object with the configured OPENBAO_* key and method
-python -m metadata_backend.scripts.admin reencrypt-objects
+admin reencrypt-objects
 # Move a published and ingested submission to another project (Bigpicture: another owning user)
-python -m metadata_backend.scripts.admin move-submission <submission_id> <target_project_id>
+admin move-submission <submission_id> <target_project_id>
+# Create the tables with the latest schema in an empty database (as the server does at first start)
+admin database create
+# Apply the pending Alembic migrations (as DATABASE_MIGRATE=true does at server start)
+admin database upgrade
+# Record the schema version of tables that have none, without changing them
+admin database stamp [<version>]
 
 # Run the API server with its database and mock services
 docker compose --profile dev up --build
 
 # Start the server. This is run from Docker and requires the environment variables to be set.
 metadata_submitter
-
-# Database migrations
-make db_upgrade         # apply all pending Alembic migrations
-make db_stamp revision=head  # stamp existing schema without running migrations
 
 # Fetch Vault secrets into .env
 export VAULT_ADDR=https://...
@@ -79,8 +82,9 @@ database/
     models.py         # SQLAlchemy ORM models
     repositories/     # DB access (one file per domain entity)
     services/         # DB-level business logic wrapping repositories
-    repository.py     # Engine/session factory, context variable for sessions
+    repository.py     # Engine/session factory, context variable for sessions, schema creation
     alembic/          # Migration scripts
+    schema/create.sql # Readable record of the current schema
 ```
 
 ### Request lifecycle
@@ -226,6 +230,18 @@ reference the submission, which needs `KEY SHARE`, and `FOR UPDATE` would block 
   (`tests/unit/database/postgres/test_repository.py`, and `_transactional_client` in
   `tests/unit/api/handlers/test_publish.py`). The lock is tested against Postgres in
   `tests/integration/test_submission_lock.py`.
+
+### Database schema
+
+The API's database user owns the schema. The server creates the tables and records the latest Alembic
+version only when none of its tables exist; with `DATABASE_MIGRATE=true` it also migrates before
+starting, refusing tables that record no version. The admin `database` commands do the same without
+the server.
+
+A model change needs a migration and a regenerated `schema/create.sql`
+(`python -m metadata_backend.database.postgres.repository`), which `tests/integration/test_migrations.py`
+checks against the models. `create.sql` is only a readable record; tables created with it need
+`database stamp`. Schema unit tests use the `sqlite_database_path` fixture and `tests/unit/sqlite.py`.
 
 ### Changing a submission's project
 
