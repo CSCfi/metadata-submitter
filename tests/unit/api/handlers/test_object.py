@@ -1016,6 +1016,53 @@ async def test_submission_bp_user_error(nbis_client):
         _assert_user_error(nbis_client.patch(f"{api_prefix_v1}/submit/{submission_id}", files=_files(invalid=True)))
 
 
+# A Bigpicture dataset title and description that must be stored and returned unchanged: every ASCII, Finnish and
+# Swedish letter, the other letters of European languages written in the Latin alphabet, such as French, German,
+# Spanish and Polish, in upper and lower case, and common punctuation and symbols outside ASCII.
+NON_ASCII_BP_TEXT = (
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZÅÄÖŠŽabcdefghijklmnopqrstuvwxyzåäöšž"
+    "ÀÁÂÃÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕØÙÚÛÜÝÞŸẞŒàáâãæçèéêëìíîïðñòóôõøùúûüýþÿßœ"
+    "ĂĄĆČĎĐĘĚĞİĹĽŁŃŇŐŔŘŚŞȘŤȚŮŰŹŻăąćčďđęěğıĺľłńňőŕřśşșťțůűźż"
+    "‘’“”–—…«»¿¡€£©®™°±×µ§½"
+)
+
+
+async def test_submission_bp_non_ascii(nbis_client):
+    """Test that non-ASCII text in Bigpicture XMLs is stored, encrypted, and returned unchanged."""
+
+    api_prefix_v1 = deployment_config().API_PREFIX_V1
+    title = f"Title: {NON_ASCII_BP_TEXT}"
+    description = f"Description: {NON_ASCII_BP_TEXT}"
+
+    def processor_callback(processor: XmlDocumentsProcessor):
+        for dataset_processor in processor.get_xml_object_processors(BP_DATASET_SCHEMA, BP_DATASET_PATH):
+            dataset_processor.xml.getroot().find("TITLE").text = title
+            dataset_processor.xml.getroot().find("DESCRIPTION").text = description
+
+    _, files = bp_submission_documents(is_datacite=False, processor_callback=processor_callback)
+
+    with patch_get_user_projects, patch_verify_user_project, patch_verify_user:
+        response = nbis_client.post(f"{api_prefix_v1}/submit", files=prepare_file_data_bp(files))
+        assert response.status_code == 200, response.text
+        submission = Submission.model_validate(response.json())
+        assert submission.title == title
+        assert submission.description == description
+
+        # The dataset XML is returned with its text unchanged.
+        docs_url = f"{api_prefix_v1}/submissions/{submission.submissionId}/objects/docs"
+        response = nbis_client.get(f"{docs_url}?objectType={BP_DATASET_OBJECT_TYPE}")
+        assert response.status_code == 200, response.text
+        dataset = XmlProcessor.parse_xml(response.content).getroot().find("DATASET")
+        assert dataset.findtext("TITLE") == title
+        assert dataset.findtext("DESCRIPTION") == description
+
+        # The dataset's title and description are stored with the object too.
+        objects = await list_metadata_objects(nbis_client, MOCK_PROJECT_ID, False, submission.submissionId)
+        (dataset_object,) = [obj for obj in objects if obj.objectType == BP_DATASET_OBJECT_TYPE]
+        assert dataset_object.title == title
+        assert dataset_object.description == description
+
+
 async def test_submission_bp_unknown_reference_rejected(nbis_client):
     api_prefix_v1 = deployment_config().API_PREFIX_V1
 

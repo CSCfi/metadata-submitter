@@ -1,5 +1,6 @@
 """Tests for publish API handler."""
 
+import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
@@ -10,18 +11,19 @@ import pytest
 from fastapi.testclient import TestClient
 from httpx import Response
 
-from metadata_backend.api.exceptions import SystemException
+from metadata_backend.api.exceptions import SystemException, UserException
 from metadata_backend.api.handlers.publish import PublishAPIHandler
 from metadata_backend.api.handlers.submission import SubmissionAPIHandler
 from metadata_backend.api.json import to_json_dict
 from metadata_backend.api.models.datacite import Subject
 from metadata_backend.api.models.models import Registration
-from metadata_backend.api.models.rems import RemsCatalogueItemLocalization
+from metadata_backend.api.models.rems import REMS_MAX_TITLE_LENGTH, RemsCatalogueItemLocalization
 from metadata_backend.api.models.submission import Rems, Submission, SubmissionMetadata, SubmissionWorkflow
 from metadata_backend.api.processors.xml.bigpicture import (
     BP_DATASET_OBJECT_TYPE,
     BP_POLICY_OBJECT_TYPE,
 )
+from metadata_backend.api.services.accession import generate_bp_accession
 from metadata_backend.api.services.file import FileProviderService
 from metadata_backend.conf.deployment import Deployment, deployment_config
 from metadata_backend.database.postgres.models import FileEntity, ObjectEntity, SubmissionEntity
@@ -521,6 +523,20 @@ async def test_publish_submission_lock(csc_client, submission_repository):
     ]
 
 
+def _submission(
+    workflow: SubmissionWorkflow, *, submission_id: str = "submission", name: str = "name", title: str = "title"
+) -> Submission:
+    """A submission with only the fields that the REMS checks read set to chosen values."""
+    return Submission(
+        projectId="project",
+        submissionId=submission_id,
+        name=name,
+        title=title,
+        description="description",
+        workflow=workflow,
+    )
+
+
 @pytest.mark.parametrize(
     ("published_to_rems", "licenses", "license_created"),
     [
@@ -535,11 +551,64 @@ async def test_check_rems_license(published_to_rems, licenses, license_created):
     license_provider = AsyncMock()
     handler = PublishAPIHandler(SimpleNamespace(license_provider=license_provider), SimpleNamespace())
     rems = Rems(organizationId="org", workflowId=1, licenses=licenses)
+    submission = _submission(SubmissionWorkflow.SD)
 
     with patch.object(handler, "_is_published_to_rems", AsyncMock(return_value=published_to_rems)):
-        await handler._check_rems_license(SimpleNamespace(submissionId="submission"), rems)
+        await handler._check_rems(submission, rems)
 
     assert license_provider.get_license.await_count == (1 if license_created else 0)
+
+
+_TITLE_TEST_ORGANISATION_ID = "org"
+_TITLE_TEST_DATASET_ID = "dataset"
+_TITLE_TEST_REMS = Rems(
+    organizationId=_TITLE_TEST_ORGANISATION_ID, workflowId=1, licenses=[MOCK_REMS_DEFAULT_LICENSE_ID]
+)
+# A Bigpicture REMS title is <dataset alias> (<REMS organisation id>, <dataset id>)".
+_BP_MAX_ALIAS_LENGTH = REMS_MAX_TITLE_LENGTH - len(f" ({_TITLE_TEST_ORGANISATION_ID}, {_TITLE_TEST_DATASET_ID})")
+
+
+def _sd_submission(title_length: int) -> Submission:
+    return _submission(SubmissionWorkflow.SD, title="ä" * title_length)
+
+
+def _bp_submission(alias_length: int) -> Submission:
+    return _submission(SubmissionWorkflow.BP, submission_id=_TITLE_TEST_DATASET_ID, name="ä" * alias_length)
+
+
+@pytest.mark.parametrize(
+    ("submission", "published_to_rems", "message"),
+    [
+        (_sd_submission(REMS_MAX_TITLE_LENGTH), True, None),
+        (
+            _sd_submission(REMS_MAX_TITLE_LENGTH + 1),
+            True,
+            f"The submission title is {REMS_MAX_TITLE_LENGTH + 1} characters long, but it may have at most "
+            f"{REMS_MAX_TITLE_LENGTH}, since it is the title of the dataset in REMS.",
+        ),
+        # A submission that is not published to REMS is not checked.
+        (_sd_submission(REMS_MAX_TITLE_LENGTH + 1), False, None),
+        (_bp_submission(_BP_MAX_ALIAS_LENGTH), True, None),
+        (
+            _bp_submission(_BP_MAX_ALIAS_LENGTH + 1),
+            True,
+            f"The dataset alias is {_BP_MAX_ALIAS_LENGTH + 1} characters long, but it may have at most "
+            f"{_BP_MAX_ALIAS_LENGTH}, since the title of the dataset in REMS is made of the alias, the REMS "
+            f"organisation id '{_TITLE_TEST_ORGANISATION_ID}' and the dataset id.",
+        ),
+    ],
+)
+async def test_check_rems_title(submission, published_to_rems, message):
+    """Test that a REMS title longer than REMS allows is refused, naming the field the user writes."""
+
+    handler = PublishAPIHandler(SimpleNamespace(license_provider=None), SimpleNamespace())
+
+    with patch.object(handler, "_is_published_to_rems", AsyncMock(return_value=published_to_rems)):
+        if message is None:
+            await handler._check_rems(submission, _TITLE_TEST_REMS)
+        else:
+            with pytest.raises(UserException, match=f"^{re.escape(message)}$"):
+                await handler._check_rems(submission, _TITLE_TEST_REMS)
 
 
 async def test_publish_submission_bp_fails_when_metadata_upload_fails(
@@ -758,6 +827,31 @@ async def test_publish_submission_bp_import_create_rems_catalogue_item(nbis_clie
             registration.title,
             TEST_DISCOVERY_URL.format(id=submission_id),
         )
+        mocks.rems_edit_catalogue_item.assert_not_awaited()
+
+
+async def test_publish_submission_bp_import_long_alias(nbis_client, submission_repository):
+    """Test that an imported BP dataset with a long alias is refused before anything is registered.
+
+    It is refused even if its catalogue item keeps its own title, since that is known only from REMS.
+    """
+    submission_id = generate_bp_accession(BP_DATASET_OBJECT_TYPE)
+    max_alias_length = REMS_MAX_TITLE_LENGTH - len(f" ({REMS.organizationId}, {submission_id})")
+    await _add_bp_submission(
+        submission_repository, submission_id=submission_id, name="ä" * (max_alias_length + 1), is_imported=True
+    )
+    own_title = {"en": RemsCatalogueItemLocalization(title="Title en", discovery_url=_EXISTING_CATALOGUE_ITEM_INFO_URL)}
+
+    with (
+        mock_rems_existing_catalogue_item(submission_id, title="unused", discovery_url=None, localizations=own_title),
+        _patch_bp_publish() as mocks,
+    ):
+        response = _publish(nbis_client, submission_id, no_files=True, oidc_token=True)
+
+        assert response.status_code == 400, response.text
+        assert response.json()["errors"][0].startswith("The dataset alias is")
+        mocks.datacite_create_draft_doi.assert_not_awaited()
+        mocks.rems_create_resource.assert_not_awaited()
         mocks.rems_edit_catalogue_item.assert_not_awaited()
 
 
