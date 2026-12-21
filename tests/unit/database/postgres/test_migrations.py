@@ -11,18 +11,9 @@ from metadata_backend.database.postgres.models import (
 from metadata_backend.database.postgres.repository import (
     _alembic_config,
     create_engine,
-    get_sqllite_db_url,
     migrate_schema,
 )
-
-
-def _execute(path, statement: str, parameters: dict[str, object] | None = None) -> None:
-    engine = sa.create_engine(f"sqlite:///{path}")
-    try:
-        with engine.begin() as connection:
-            connection.execute(sa.text(statement), parameters or {})
-    finally:
-        engine.dispose()
+from tests.unit.sqlite import execute
 
 
 def _indexes(path) -> set[str]:
@@ -36,7 +27,7 @@ def _indexes(path) -> set[str]:
 
 
 def _add_submission(path, submission_id: str, name: str) -> None:
-    _execute(
+    execute(
         path,
         "INSERT INTO submissions (submission_id, name, project_id, workflow, document) "
         "VALUES (:submission_id, :name, 'project', 'Bigpicture', '{}')",
@@ -45,7 +36,7 @@ def _add_submission(path, submission_id: str, name: str) -> None:
 
 
 def _add_object(path, object_id: str, name: str | None) -> None:
-    _execute(
+    execute(
         path,
         "INSERT INTO objects (object_id, name, object_type, submission_id, project_id, object) "
         "VALUES (:object_id, :name, 'sample', 'submission_1', 'project', :object)",
@@ -60,10 +51,9 @@ NEW_INDEXES = {
 }
 
 
-async def test_migration_20261203_01(monkeypatch, tmp_path):
+async def test_migration_20261203_01(sqlite_database_path):
     """Test that migration 20261203_01 creates the indexes."""
-    path = tmp_path / "migrate.db"
-    monkeypatch.setenv("DATABASE_URL", get_sqllite_db_url(str(path)))
+    path = sqlite_database_path
 
     # A new database is created from the models at the latest revision.
     engine = await create_engine()
@@ -92,8 +82,8 @@ async def test_migration_20261203_01(monkeypatch, tmp_path):
     assert NEW_INDEXES.isdisjoint(_indexes(path))
 
     # Once the duplicates are removed, the indexes are created.
-    _execute(path, "DELETE FROM objects WHERE object_id = 'object_2'")
-    _execute(path, "DELETE FROM submissions WHERE submission_id = 'submission_2'")
+    execute(path, "DELETE FROM objects WHERE object_id = 'object_2'")
+    execute(path, "DELETE FROM submissions WHERE submission_id = 'submission_2'")
     migrate_schema()
     assert NEW_INDEXES <= _indexes(path)
 

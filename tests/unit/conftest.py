@@ -6,6 +6,7 @@ import io
 import json
 import os
 import tempfile
+from pathlib import Path
 from typing import Any, AsyncGenerator, Callable, Generator
 
 import pytest
@@ -270,6 +271,18 @@ def nbis_client(monkeypatch, session) -> Generator[TestClient]:
 
 
 # DPoP test fixture.
+
+
+@pytest.fixture
+def sqlite_database_path(monkeypatch, tmp_path: Path) -> Path:
+    """
+    Create a path for a new SQLite database file in the test's temporary directory, set DATABASE_URL
+    to it, and return the path. The file itself is created when something first connects to it.
+    """
+
+    path = tmp_path / "database.db"
+    monkeypatch.setenv("DATABASE_URL", get_sqllite_db_url(str(path)))
+    return path
 
 
 @pytest.fixture

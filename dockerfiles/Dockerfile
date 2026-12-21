@@ -46,8 +46,8 @@ RUN groupadd -r -g 998 submitter \
 # Copy the application
 COPY --chown=998:998 --from=build-backend  /app .
 
-# Setup the user and PATH
+# Setup the user and PATH. The virtual environment is added for "admin", last so that its python does not shadow the system's.
 USER 998
-ENV PATH="/app/uv:$PATH"
+ENV PATH="$PATH:/app/.venv/bin"
 
 ENTRYPOINT ["/app/.venv/bin/metadata_submitter"]

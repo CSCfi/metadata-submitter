@@ -6,20 +6,43 @@ import uuid
 from datetime import datetime, timezone
 
 import pytest
+import sqlalchemy as sa
+from alembic import command
+from alembic.script import ScriptDirectory
 from sqlalchemy import text, update
 
 from metadata_backend.api.exceptions import SystemException, UserException
 from metadata_backend.api.models.submission import SubmissionWorkflow
 from metadata_backend.api.services.openbao import _DIRECT_KIND, _ENVELOPE_KIND, SD_SUBMIT_MAGIC
 from metadata_backend.conf.openbao import DIRECT, ENVELOPE
-from metadata_backend.database.postgres.models import ObjectEntity, SubmissionEntity
-from metadata_backend.database.postgres.repository import create_engine, create_session_factory, get_sqllite_db_url
+from metadata_backend.database.postgres.models import Base, ObjectEntity, SubmissionEntity
+from metadata_backend.database.postgres.repository import (
+    ERROR_NO_SCHEMA_VERSION,
+    ERROR_NO_TABLES,
+    ERROR_SCHEMA_DIFFERS,
+    _alembic_config,
+    create_engine,
+    create_session_factory,
+    get_sqllite_db_url,
+    schema_revisions,
+)
 from metadata_backend.database.postgres.services.object import decode_object, is_encrypted
 from metadata_backend.database.postgres.services.submission_move import SubmissionMove
 from metadata_backend.scripts import admin
-from metadata_backend.scripts.admin import main, move_submission, reencrypt_objects
+from metadata_backend.scripts.admin import (
+    ERROR_HAS_TABLES,
+    STAMP_LATEST_WARNING,
+    STAMP_REVISION_WARNING,
+    create_database,
+    main,
+    move_submission,
+    reencrypt_objects,
+    stamp_database,
+    upgrade_database,
+)
 from tests.unit.database.postgres.helpers import create_submission_entity
 from tests.unit.openbao import MockOpenBaoService
+from tests.unit.sqlite import execute, head_revision, schema_version, table_names
 
 DOCUMENT = '<TEST alias="1"><VALUE>test</VALUE></TEST>'
 
@@ -374,3 +397,195 @@ def test_main_reports_refusal_without_traceback(monkeypatch, capsys) -> None:
 
     assert ex.value.code == 1
     assert capsys.readouterr().err == f"Error: Submission 'submission' can't be moved to '{target_project_id}'.\n"
+
+
+# database create, upgrade and stamp
+
+
+def _create_tables_without_alembic_version(path) -> None:
+    """Create the tables without the alembic_version table, which records the schema version."""
+
+    engine = sa.create_engine(f"sqlite:///{path}")
+    try:
+        with engine.begin() as connection:
+            Base.metadata.create_all(connection)
+    finally:
+        engine.dispose()
+
+
+def test_create_database(sqlite_database_path) -> None:
+    create_database()
+
+    assert table_names(sqlite_database_path) == set(Base.metadata.tables) | {"alembic_version"}
+    assert schema_version(sqlite_database_path) == head_revision()
+
+
+def test_create_database_has_tables(sqlite_database_path) -> None:
+    """A database that already has the tables is left as it is."""
+
+    _create_tables_without_alembic_version(sqlite_database_path)
+
+    with pytest.raises(UserException, match=ERROR_HAS_TABLES):
+        create_database()
+
+    assert "alembic_version" not in table_names(sqlite_database_path)
+
+
+async def test_upgrade_database(sqlite_database_path) -> None:
+    """Upgrading a database at the previous schema version brings it to the latest version."""
+
+    # Create the tables at the latest version, then downgrade them to the previous version.
+    engine = await create_engine()
+    await engine.dispose()
+    previous = ScriptDirectory.from_config(_alembic_config()).get_revision(head_revision()).down_revision
+    command.downgrade(_alembic_config(), "-1")
+    assert schema_version(sqlite_database_path) == previous
+
+    upgrade_database()
+
+    assert schema_version(sqlite_database_path) == head_revision()
+
+
+def test_upgrade_database_no_tables(sqlite_database_path) -> None:
+    """Upgrading a database without any of the tables is refused, and no tables are created."""
+
+    with pytest.raises(UserException, match=ERROR_NO_TABLES):
+        upgrade_database()
+
+    assert table_names(sqlite_database_path) == set()
+
+
+def test_upgrade_database_no_version(sqlite_database_path) -> None:
+    """Upgrading tables without the alembic_version table, for example created with create.sql, is refused."""
+
+    _create_tables_without_alembic_version(sqlite_database_path)
+
+    with pytest.raises(SystemException, match=ERROR_NO_SCHEMA_VERSION):
+        upgrade_database()
+
+    assert "alembic_version" not in table_names(sqlite_database_path)
+
+
+def test_stamp_database(sqlite_database_path, monkeypatch) -> None:
+    """Tables that match the latest schema are stamped with the latest version once the operator confirms."""
+
+    _create_tables_without_alembic_version(sqlite_database_path)
+    prompts = answer(monkeypatch, head_revision())
+
+    assert stamp_database() is True
+    assert schema_version(sqlite_database_path) == head_revision()
+    assert STAMP_LATEST_WARNING.format(revision=head_revision()) in prompts[0]
+
+
+def test_stamp_database_extra_table_and_index(sqlite_database_path, monkeypatch) -> None:
+    """A table and an index that exist only in the database do not stop the latest version from being recorded."""
+
+    _create_tables_without_alembic_version(sqlite_database_path)
+    execute(sqlite_database_path, "CREATE TABLE extra_table (id INTEGER)")
+    execute(sqlite_database_path, "CREATE INDEX ix_extra ON submissions (name)")
+    answer(monkeypatch, head_revision())
+
+    assert stamp_database() is True
+    assert schema_version(sqlite_database_path) == head_revision()
+
+
+def test_stamp_database_aborted(sqlite_database_path, monkeypatch) -> None:
+    _create_tables_without_alembic_version(sqlite_database_path)
+    answer(monkeypatch, "no")
+
+    assert stamp_database() is False
+    assert "alembic_version" not in table_names(sqlite_database_path)
+
+
+def test_stamp_database_schema_differs(sqlite_database_path, monkeypatch) -> None:
+    """Tables that differ from the latest schema are not stamped with the latest version, and nothing is asked."""
+
+    _create_tables_without_alembic_version(sqlite_database_path)
+    execute(sqlite_database_path, "DROP INDEX uq_objects_object_name")
+    prompts = answer(monkeypatch, head_revision())
+
+    with pytest.raises(UserException, match=ERROR_SCHEMA_DIFFERS):
+        stamp_database()
+
+    assert prompts == []
+    assert "alembic_version" not in table_names(sqlite_database_path)
+
+
+def test_stamp_database_revision(sqlite_database_path, monkeypatch) -> None:
+    """An older version is recorded, without comparing the tables, once the operator confirms."""
+
+    revision = schema_revisions()[1]
+    _create_tables_without_alembic_version(sqlite_database_path)
+    execute(sqlite_database_path, "DROP INDEX uq_objects_object_name")
+    prompts = answer(monkeypatch, revision)
+
+    assert stamp_database(revision) is True
+    assert schema_version(sqlite_database_path) == revision
+    assert STAMP_REVISION_WARNING.format(revision=revision) in prompts[0]
+
+
+def test_stamp_database_unknown_revision(sqlite_database_path, monkeypatch) -> None:
+    _create_tables_without_alembic_version(sqlite_database_path)
+    prompts = answer(monkeypatch, "20990101_01")
+
+    with pytest.raises(UserException, match="Schema version '20990101_01' does not exist"):
+        stamp_database("20990101_01")
+
+    assert prompts == []
+    assert "alembic_version" not in table_names(sqlite_database_path)
+
+
+async def test_stamp_database_version_recorded(sqlite_database_path, monkeypatch) -> None:
+    """Stamping a database that already records a schema version is refused without asking for confirmation."""
+
+    # Create the tables at the latest version.
+    engine = await create_engine()
+    await engine.dispose()
+    prompts = answer(monkeypatch, head_revision())
+
+    with pytest.raises(UserException, match=f"already records schema version {head_revision()}"):
+        stamp_database()
+
+    assert prompts == []
+
+
+def test_stamp_database_no_tables(sqlite_database_path) -> None:
+    with pytest.raises(UserException, match=ERROR_NO_TABLES):
+        stamp_database()
+
+    assert table_names(sqlite_database_path) == set()
+
+
+def test_main_database_stamp_revision(sqlite_database_path, monkeypatch) -> None:
+    """The version given on the command line is the one recorded."""
+
+    revision = schema_revisions()[1]
+    _create_tables_without_alembic_version(sqlite_database_path)
+    answer(monkeypatch, revision)
+    monkeypatch.setattr(sys, "argv", ["admin", "database", "stamp", revision])
+
+    main()
+
+    assert schema_version(sqlite_database_path) == revision
+
+
+def test_main_database_create(sqlite_database_path, monkeypatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["admin", "database", "create"])
+
+    main()
+
+    assert schema_version(sqlite_database_path) == head_revision()
+
+
+async def test_main_database_upgrade(sqlite_database_path, monkeypatch) -> None:
+    """The upgrade command brings a database at the previous schema version to the latest version."""
+
+    # Create the tables at the latest version, then downgrade them to the previous version.
+    engine = await create_engine()
+    await engine.dispose()
+    command.downgrade(_alembic_config(), "-1")
+    monkeypatch.setattr(sys, "argv", ["admin", "database", "upgrade"])
+
+    main()
+
+    assert schema_version(sqlite_database_path) == head_revision()

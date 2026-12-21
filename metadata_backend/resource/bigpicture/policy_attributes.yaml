@@ -74,18 +74,15 @@ attributes:
     mandatory: true
     attribute_type: string
     value_type: controlledValue
-    # A 2.0 policy also accepts the 3.0 values, which releases 2026.9.1 and 2026.10.0 stored
-    # in the 2.0 policies they normalised.
+    # The values are written as in the metadata standard of each version.
     controlled_values:
     - value: European Union and EEA countries
       versions: ["2.0"]
-      aliases: ["European Union and EEA countries (N.B. excl UK)"]
-    - value: European Union and EEA countries (N.B. excl UK)
+    - value: European Union and EEA countries (N.B. excluding the UK)
       versions: ["3.0"]
     - value: Countries with GDPR adequacy
       versions: ["2.0"]
-      aliases: ["Countries with GDPR adequacy (including UK)"]
-    - value: Countries with GDPR adequacy (including UK)
+    - value: Countries with GDPR adequacy (including the EU and EEA countries as well as UK, etc)
       versions: ["3.0"]
     - Worldwide
 

@@ -33,8 +33,8 @@ individual features are also described in their own documents: importing existin
 | JWT_ISSUER                    | User's JWT token issuer.                                                                                                                                                                                                                                                          |
 | JWT_ALGORITHM                 | Algorithm used to sign and verify user's JWT.                                                                                                                                                                                                                                     |
 | JWT_KEY                       | Public key used to verify the user's JWT signature.                                                                                                                                                                                                                               |
-| DATABASE_URL                  | Submit API database URL (postgresql+asyncpg://username:password@host:port/database). *1                                                                                                                                                                                           |
-| DATABASE_MIGRATE              | Apply database migrations when the server starts (true/false, default false). *1                                                                                                                                                                                                  |
+| DATABASE_URL                  | Submit API database URL (postgresql+asyncpg://username:password@host:port/database). See [Database](#database).                                                                                                                                                                   |
+| DATABASE_MIGRATE              | Apply database migrations when the server starts (true/false, default false). See [Database](#database).                                                                                                                                                                          |
 | LOG_LEVEL                     | Log level of the server log: "DEBUG", "INFO" (default), "WARNING", "ERROR" or "CRITICAL". Matched case-insensitively. "WARN" and "FATAL" are also accepted. Libraries log warnings and errors only. Log level does not affect audit logs.                                         |
 | LOG_FORMAT                    | Log format: "TEXT" (default) or "JSON", for all logs.                                                                                                                                                                                                                             |
 | DISCOVERY_URL                 | URL used by REMS and DataCite to direct users to the dataset. Must include the placeholder {id}, which is replaced with the dataset ID (e.g., https://datasets.bigpicture.eu/datasets/{id}.html).                                                                                 |
@@ -48,7 +48,44 @@ individual features are also described in their own documents: importing existin
 | SYNC_CLIENTS                  | Clients allowed to sync published submissions. See [BP_sync.md](BP_sync.md).                                                                                                                                                                                                      |
 | SYNC_AUDIENCE                 | Audience of the JWT tokens for syncing published submissions.                                                                                                                                                                                                                     |
 
-*1 The database schema is automatically created if it does not already exist or it can
-be created by executing the SQL statements in metadata_backend/database/postgres/schema/create.sql.
-An existing database is upgraded with the Alembic migrations, either when the server starts with
-DATABASE_MIGRATE=true or with `make db_upgrade`.
+## Database
+
+The API's database user, the one in `DATABASE_URL`, is expected to own the schema: it creates the
+tables and applies the migrations. Run the commands below as that user.
+
+There are two supported ways to create the tables, both with the latest schema:
+
+- Start the server with an empty database. It creates the tables the first time it starts.
+- Or create them without starting the server:
+
+  ```bash
+  admin database create
+  ```
+
+There are two supported ways to apply the migrations of a release that changes the schema:
+
+- Start the server with DATABASE_MIGRATE=true.
+- Or apply them without starting the server:
+
+  ```bash
+  admin database upgrade
+  ```
+
+The migrations must be applied before the server of the new release starts serving requests.
+DATABASE_MIGRATE=true does this itself. With `database upgrade`, run it before starting the new
+release's server.
+
+The commands read the same environment variables as the server, and `admin` is on the `PATH` in the
+server image.
+
+Creating the tables with `metadata_backend/database/postgres/schema/create.sql` is not
+recommended. It records no schema version, so the database cannot be migrated. If the tables were
+created with it anyway, record the latest schema version before the database is next migrated:
+
+```bash
+admin database stamp
+```
+
+It records the latest version only if the tables match the latest schema, and asks for confirmation.
+
+See [Database schema](../README.md#database-schema) for details.

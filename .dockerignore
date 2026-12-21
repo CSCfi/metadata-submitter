@@ -13,3 +13,15 @@ venv
 
 **/*.zip
 **/*.tar*
+**/*.pyc
+
+# Local secrets.
+.env
+
+# Local tools
+.claude
+.devcontainer
+.idea
+.vscode
+.coverage
+**/.DS_Store

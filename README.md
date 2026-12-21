@@ -250,39 +250,112 @@ docker run -p 5430:5430 cscfi/metadata-submitter
 > Helm charts for a kubernetes cluster deployment will also be available soon™️.
 
 
-### Database migrations
+### Database schema
 
-[Alembic](https://alembic.sqlalchemy.org/en/latest/index.html) is used for versioned PostgreSQL schema upgrades.
+The server keeps its data in the PostgreSQL database given by `DATABASE_URL`.
+[Alembic](https://alembic.sqlalchemy.org/en/latest/index.html) records which version of the schema a
+database has, and upgrades it from one version to the next.
 
-Apply all migrations to the database pointed to by `DATABASE_URL` environment variable:
+#### Database user
+
+The API's database user, the one in `DATABASE_URL`, is expected to own the schema: it creates the
+tables and applies the migrations. Run the `database` commands below as that user. Another user is
+not supported. Nothing grants the API's user access to tables that another user created, and in
+PostgreSQL only the owner of a table can apply a migration to it.
+
+#### Creating the database for the first time
+
+There are two supported ways to create the tables. Both create them with the latest schema and
+record in Alembic that the database is at the latest version.
+
+- Start the server. Create an empty PostgreSQL database and give it to the server in `DATABASE_URL`.
+  When the server starts and finds none of its tables in the database, it creates them. Nothing else
+  needs to be done, and `DATABASE_MIGRATE` makes no difference to a new database.
+- Or create them without starting the server, with the same step as the server:
+
+  ```bash
+  admin database create
+  ```
+
+  It refuses a database that already has any of the server's tables.
+
+#### Upgrading an existing database
+
+A release that changes the schema comes with an Alembic migration for the change. The server does
+not apply it unless told to: a server started against a database with an older schema may fail on
+requests that use what has changed. There are two supported ways to apply the migrations:
+
+- Start the server with `DATABASE_MIGRATE=true`. It then applies any migrations the database does not
+  yet have once, before it starts serving requests. The Docker Compose files set this.
+- Or apply them without starting the server:
+
+  ```bash
+  admin database upgrade
+  ```
+
+  It refuses a database that has none of the server's tables.
+
+Both fail if the database has the tables but records no schema version, since the migrations it needs
+are then unknown. See [Creating the tables with create.sql](#creating-the-tables-with-createsql).
+
+The migrations must be applied before the server of the new release starts serving requests.
+`DATABASE_MIGRATE=true` does this itself. With `database upgrade`, run it before starting the new
+release's server.
+
+Migrations read the same environment variables as the server. Most need only `DATABASE_URL`, but the
+migration that moves metadata objects into a single column (`20260917_01`) also encrypts them with the
+`OPENBAO_*` settings, and with `DEPLOYMENT=NBIS` it refuses to run without `OPENBAO_URL`.
+
+A migration that cannot be applied leaves the database as it was. For example, the migration that
+makes submission and metadata object names unique (`20261203_01`) stops if a project already has two
+submissions, or two metadata objects of the same type, with the same name, and lists them so that
+they can be renamed or removed first.
+
+The `database` commands are in the admin CLI, `admin` (`metadata_backend/scripts/admin.py`), which
+reads the same environment variables as the server. It is on the `PATH` in the server image. Locally,
+activate the virtual environment first, or run it as `.venv/bin/admin`.
+
+#### Creating the tables with create.sql
+
+`metadata_backend/database/postgres/schema/create.sql` is kept as a readable record of the current
+schema, so that a change to the schema shows as a diff. Using it to create the tables is not
+recommended: it records no schema version, so the database cannot be migrated.
+
+If the tables were created with it anyway, record the latest schema version before the database is
+next migrated:
 
 ```bash
-make db_upgrade
+admin database stamp
 ```
 
-Or let the server apply them when it starts, before it serves any requests, by setting
-`DATABASE_MIGRATE=true`.
+This changes no tables. It compares the tables' columns, types, defaults, indexes and unique and
+foreign key constraints with the latest schema, and records the latest version only if they match.
+Tables and indexes added beside the server's own are ignored, and check constraints are not compared.
+If they differ, it records nothing; the `create.sql` used was then not that of the release being
+deployed. It refuses a database that already records a version, and asks for confirmation by typing
+the version.
 
-If an existing database already matches the current schema but has not been versioned by Alembic yet,
-stamp it with the current revision without running migrations:
+`database stamp <version>` records an older version instead, for example `database stamp 20261016_01`.
+The tables cannot be compared with an older version, so give one only if the tables are exactly
+those of that version: `database upgrade` then applies only the migrations after it.
 
-```bash
-make db_stamp revision=head
-```
+#### Changing the schema
 
-A database without tables is created by the server when it starts, and stamped with the current
-revision. A database created with the checked-in SQL in
-`metadata_backend/database/postgres/schema/create.sql` must be stamped with `make db_stamp revision=head`.
-Alembic is intended for upgrading already existing databases and for recording future schema changes.
+When you change the SQLAlchemy models in `metadata_backend/database/postgres/models.py`, do both of the
+following, so that new and existing databases end up with the same schema:
 
-`create.sql` is generated from the SQLAlchemy models in `metadata_backend/database/postgres/models.py`.
-Regenerate it whenever the models change, and add an Alembic migration for the same change:
+- Add an Alembic migration under `metadata_backend/database/postgres/alembic/versions/` that makes the
+  same change to an existing database. A migration does nothing to a database without the server's
+  tables, since the server creates those with the current schema.
+- Update `create.sql`, the readable record of the schema. It is generated from the models:
 
-```bash
-python -m metadata_backend.database.postgres.repository
-```
+  ```bash
+  python -m metadata_backend.database.postgres.repository
+  ```
 
-The order of `CREATE INDEX` statements may change between runs without any schema change.
+  The generated file lists the `CREATE INDEX` statements of a table in a different order on each run,
+  and has no newline at the end. Keep only the statements that changed, so that the diff shows the
+  schema change alone. The integration tests fail if `create.sql` no longer matches the models.
 
 </details>
 

@@ -43,7 +43,7 @@ default:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes:
         paths:
-          - "metadata-backend/**/*"
+          - "metadata_backend/**/*"
           - "tests/**/*"
           - ".gitlab-ci.yml"
           - ".pre-commit-config.yaml"
@@ -69,7 +69,7 @@ default:
       changes:
         paths:
           - "dockerfiles/**/*"
-          - "metadata-backend/**/*"
+          - "metadata_backend/**/*"
           - "tests/**/*"
           - ".gitlab-ci.yml"
           - "docker-compose.yml"

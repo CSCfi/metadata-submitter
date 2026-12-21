@@ -15,8 +15,8 @@ The sensitive data (SD) workflow is used by the CSC deployment (`DEPLOYMENT=CSC`
 | OIDC_CLIENT_SECRET          | SD AAI client secret.                                                                                                                                                                                                                     |
 | OIDC_REDIRECT_URL           | URL where the user is redirected after a successful SD AAI login (SD Submit UI).                                                                                                                                                          |
 | OIDC_SCOPE                  | OIDC scopes (default value "openid profile email").                                                                                                                                                                                       |
-| OIDC_DPOP                   | Enables DPoP (Demonstration of Proof-of-Possession) for OIDC requests (default value False). Must be set to True for the CSC deployment. *2                                                                                               |
-| OIDC_JWKS                   | JWKS JSON whose first key signs the DPoP proofs. Required when OIDC_DPOP is True. *2                                                                                                                                                      |
+| OIDC_DPOP                   | Enables DPoP (Demonstration of Proof-of-Possession) for OIDC requests (default value False). Must be set to True for the CSC deployment. *1                                                                                               |
+| OIDC_JWKS                   | JWKS JSON whose first key signs the DPoP proofs. Required when OIDC_DPOP is True. *1                                                                                                                                                      |
 | JWT_KEY                     | Base64 encoded secret key used to sign and verify the JWT issued by the API after OIDC login.                                                                                                                                             |
 | JWT_ISSUER                  | Issuer claim of the JWT issued by the API (default value "SD Submit").                                                                                                                                                                    |
 | JWT_ALGORITHM               | Algorithm used to sign and verify the JWT issued by the API (default value "HS256").                                                                                                                                                      |
@@ -38,15 +38,56 @@ The sensitive data (SD) workflow is used by the CSC deployment (`DEPLOYMENT=CSC`
 | REMS_USER                   | REMS API user.                                                                                                                                                                                                                            |
 | REMS_KEY                    | REMS API key.                                                                                                                                                                                                                             |
 | DISCOVERY_URL               | URL used by REMS and DataCite to direct users to the dataset. Must include the placeholder {id}, which is replaced with the Metax ID, or the DOI if there is no Metax ID (e.g., https://etsin.fairdata.fi/dataset/{id}).                  |
-| DATABASE_URL                | Submit API database URL (postgresql+asyncpg://username:password@host:port/database). *1                                                                                                                                                   |
+| DATABASE_URL                | Submit API database URL (postgresql+asyncpg://username:password@host:port/database). See [Database](#database).                                                                                                                           |
+| DATABASE_MIGRATE            | Apply database migrations when the server starts (true/false, default false). See [Database](#database).                                                                                                                                  |
 | LOG_LEVEL                   | Log level of the server log: "DEBUG", "INFO" (default), "WARNING", "ERROR" or "CRITICAL". Matched case-insensitively. "WARN" and "FATAL" are also accepted. Libraries log warnings and errors only. Log level does not affect audit logs. |
 | LOG_FORMAT                  | Log format: "TEXT" (default) or "JSON", for all logs.                                                                                                                                                                                     |
 
-*1 The database schema is created and upgraded using Alembic migrations (`make db_upgrade`).
-
-*2 DPoP proofs are signed with the first key in `OIDC_JWKS`, which must be a private EC key on
+*1 DPoP proofs are signed with the first key in `OIDC_JWKS`, which must be a private EC key on
 curve P-256 with `crv` set. The key is checked at startup, and an invalid or missing key stops the
 application from starting. A rotated key is used only after a restart. Users' OIDC tokens are bound to the old key, so they must log in again.
+
+### Database
+
+The API's database user, the one in `DATABASE_URL`, is expected to own the schema: it creates the
+tables and applies the migrations. Run the commands below as that user.
+
+There are two supported ways to create the tables, both with the latest schema:
+
+- Start the server with an empty database. It creates the tables the first time it starts.
+- Or create them without starting the server:
+
+  ```bash
+  admin database create
+  ```
+
+There are two supported ways to apply the migrations of a release that changes the schema:
+
+- Start the server with DATABASE_MIGRATE=true.
+- Or apply them without starting the server:
+
+  ```bash
+  admin database upgrade
+  ```
+
+The migrations must be applied before the server of the new release starts serving requests.
+DATABASE_MIGRATE=true does this itself. With `database upgrade`, run it before starting the new
+release's server.
+
+The commands read the same environment variables as the server, and `admin` is on the `PATH` in the
+server image.
+
+Creating the tables with `metadata_backend/database/postgres/schema/create.sql` is not
+recommended. It records no schema version, so the database cannot be migrated. If the tables were
+created with it anyway, record the latest schema version before the database is next migrated:
+
+```bash
+admin database stamp
+```
+
+It records the latest version only if the tables match the latest schema, and asks for confirmation.
+
+See [Database schema](../README.md#database-schema) for details.
 
 ### External services
 

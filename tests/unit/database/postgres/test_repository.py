@@ -4,8 +4,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import sqlalchemy as sa
-from alembic.config import Config
-from alembic.script import ScriptDirectory
 
 from metadata_backend.api.exceptions import SystemException
 from metadata_backend.api.models.models import Registration
@@ -13,90 +11,55 @@ from metadata_backend.database.postgres.models import Base, SubmissionEntity
 from metadata_backend.database.postgres.repositories.registration import RegistrationRepository
 from metadata_backend.database.postgres.repositories.submission import SubmissionRepository
 from metadata_backend.database.postgres.repository import (
-    _ALEMBIC_DIR,
     COMMITTED_SESSION_LOCK_TIMEOUT,
     _session_context,
     allow_no_committed_session,
     committed_session,
     create_engine,
     create_session_factory,
-    get_sqllite_db_url,
     migrate_schema,
     session_factory_context,
 )
 from metadata_backend.database.postgres.services.registration import RegistrationService
 from tests.unit.database.postgres.helpers import create_submission_entity
+from tests.unit.sqlite import execute, head_revision, schema_version, table_names
 
 
-def _head() -> str:
-    config = Config()
-    config.set_main_option("script_location", str(_ALEMBIC_DIR))
-    head = ScriptDirectory.from_config(config).get_current_head()
-    assert head is not None
-    return head
-
-
-def _tables(path) -> set[str]:
-    engine = sa.create_engine(f"sqlite:///{path}")
-    try:
-        with engine.connect() as connection:
-            return set(sa.inspect(connection).get_table_names())
-    finally:
-        engine.dispose()
-
-
-def _version(path) -> str:
-    engine = sa.create_engine(f"sqlite:///{path}")
-    try:
-        with engine.connect() as connection:
-            return connection.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one()
-    finally:
-        engine.dispose()
-
-
-async def test_create_engine_no_tables(monkeypatch, tmp_path):
+async def test_create_engine_no_tables(sqlite_database_path):
     """Test that a database without tables is created from the models and stamped instead of migrated."""
-    path = tmp_path / "new.db"
-    monkeypatch.setenv("DATABASE_URL", get_sqllite_db_url(str(path)))
+    path = sqlite_database_path
 
-    migrate_schema()
-    assert _tables(path) == set()
+    assert migrate_schema() is False
+    assert table_names(path) == set()
 
     engine = await create_engine()
     await engine.dispose()
-    assert _tables(path) == set(Base.metadata.tables) | {"alembic_version"}
-    assert _version(path) == _head()
+    assert table_names(path) == set(Base.metadata.tables) | {"alembic_version"}
+    assert schema_version(path) == head_revision()
 
     # The next start has nothing to migrate.
-    migrate_schema()
-    assert _version(path) == _head()
+    assert migrate_schema() is True
+    assert schema_version(path) == head_revision()
 
 
-async def test_create_engine_other_tables(monkeypatch, tmp_path):
+async def test_create_engine_other_tables(sqlite_database_path):
     """Test that the tables are created in a database that has only tables not in the models."""
-    path = tmp_path / "other.db"
-    monkeypatch.setenv("DATABASE_URL", get_sqllite_db_url(str(path)))
+    path = sqlite_database_path
 
-    engine = sa.create_engine(f"sqlite:///{path}")
-    try:
-        with engine.begin() as connection:
-            connection.execute(sa.text("CREATE TABLE other (id INTEGER PRIMARY KEY)"))
-    finally:
-        engine.dispose()
+    execute(path, "CREATE TABLE other (id INTEGER PRIMARY KEY)")
 
     migrate_schema()
-    assert _tables(path) == {"other"}
+    assert table_names(path) == {"other"}
 
     engine = await create_engine()
     await engine.dispose()
-    assert _tables(path) == set(Base.metadata.tables) | {"alembic_version", "other"}
-    assert _version(path) == _head()
+    assert table_names(path) == set(Base.metadata.tables) | {"alembic_version", "other"}
+    assert schema_version(path) == head_revision()
 
 
-async def test_test_create_engine_existing_tables(monkeypatch, tmp_path):
+async def test_test_create_engine_existing_tables(sqlite_database_path):
     """Test that no tables are created in a database that already has at least one of the tables."""
-    path = tmp_path / "existing.db"
-    monkeypatch.setenv("DATABASE_URL", get_sqllite_db_url(str(path)))
+    path = sqlite_database_path
 
     engine = sa.create_engine(f"sqlite:///{path}")
     try:
@@ -106,12 +69,11 @@ async def test_test_create_engine_existing_tables(monkeypatch, tmp_path):
 
     engine = await create_engine()
     await engine.dispose()
-    assert _tables(path) == {"submissions"}
+    assert table_names(path) == {"submissions"}
 
 
-async def test_committed_session(monkeypatch, tmp_path):
+async def test_committed_session(sqlite_database_path):
     """Test that the committed session is kept when the outer transaction is rolled back."""
-    monkeypatch.setenv("DATABASE_URL", get_sqllite_db_url(str(tmp_path / "committed.db")))
     engine = await create_engine()
     session_factory = create_session_factory(engine)
     token = session_factory_context.set(session_factory)
@@ -167,12 +129,11 @@ async def test_committed_session_lock_timeout(dialect, lock_timeout):
     assert statements == expected
 
 
-async def test_get_registration_after_committed_session(monkeypatch, tmp_path):
+async def test_get_registration_after_committed_session(sqlite_database_path):
     """Test that get_registration returns the registration updated in a committed session.
 
     Only the Metax ID is updated, all other registrations are updated the same way.
     """
-    monkeypatch.setenv("DATABASE_URL", get_sqllite_db_url(str(tmp_path / "refresh.db")))
     engine = await create_engine()
     session_factory = create_session_factory(engine)
     factory_token = session_factory_context.set(session_factory)
