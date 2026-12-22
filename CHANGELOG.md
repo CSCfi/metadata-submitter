@@ -7,8 +7,11 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 
 ## [Unreleased]
 
+## [2026.12.1] - 2026-12-22
+
 ### Changed
 
+- (admins) The SDA ingest scanner cancels a file's ingest when SDA lists the file as failed, or no longer lists it after a failed request. Other files of the submission are not affected, and failed requests are still retried. Files already in such an error are cancelled on deploy: run `admin sda list-cancelled` afterwards and retry the ones that should be ingested.
 - `ObjectSubmission.document` holds the submitted file's bytes, and each submitted XML file is parsed once from them. `XmlStringDocumentsProcessor` is removed.
 - (admins) /health answers at once, so container probes can use a short timeout, for example every 10 s, with a 3 s timeout and 3 retries.
 - (admins) `/health` returns the result of the last background check without contacting any service, so it answers at once. Its status is "Error" if that check is older than three check intervals.
@@ -48,6 +51,7 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 
 ### Added
 
+- (admins) Admin commands `sda list-cancelled`, which lists the submissions with cancelled files, and `sda retry-cancelled <submission_id>`, which queues a submission's cancelled files for ingest again. NBIS deployment only.
 - (admins) `HEALTH_CHECK_INTERVAL` (default 60 s) and `HEALTH_CHECK_TIMEOUT` (default 5 s) environment variables. The timeout must be less than the interval.
 - (users) The `/health` response includes `checked`, the time the services were last checked.
 - Background health monitor (`HealthMonitor`) that checks the external services and the database when the server starts and then continuously on a schedule.
@@ -1229,7 +1233,8 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 - Files are also validated during submission process.
 
 
-[Unreleased]: https://gitlab.ci.csc.fi/sds-dev/sd-submit/metadata-submitter/compare/2026.12.0...HEAD
+[Unreleased]: https://gitlab.ci.csc.fi/sds-dev/sd-submit/metadata-submitter/compare/2026.12.1...HEAD
+[2026.12.1]: https://gitlab.ci.csc.fi/sds-dev/sd-submit/metadata-submitter/compare/2026.12.0...2026.12.1
 [2026.12.0]: https://gitlab.ci.csc.fi/sds-dev/sd-submit/metadata-submitter/compare/2026.11.2...2026.12.0
 [2026.11.2]: https://gitlab.ci.csc.fi/sds-dev/sd-submit/metadata-submitter/compare/2026.11.1...2026.11.2
 [2026.11.1]: https://gitlab.ci.csc.fi/sds-dev/sd-submit/metadata-submitter/compare/2026.11.0...2026.11.1
