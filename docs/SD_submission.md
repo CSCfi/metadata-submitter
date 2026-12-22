@@ -42,6 +42,8 @@ The sensitive data (SD) workflow is used by the CSC deployment (`DEPLOYMENT=CSC`
 | DATABASE_MIGRATE            | Apply database migrations when the server starts (true/false, default false). See [Database](#database).                                                                                                                                  |
 | LOG_LEVEL                   | Log level of the server log: "DEBUG", "INFO" (default), "WARNING", "ERROR" or "CRITICAL". Matched case-insensitively. "WARN" and "FATAL" are also accepted. Libraries log warnings and errors only. Log level does not affect audit logs. |
 | LOG_FORMAT                  | Log format: "TEXT" (default) or "JSON", for all logs.                                                                                                                                                                                     |
+| HEALTH_CHECK_INTERVAL       | Seconds between the end of one round of health checks and the start of the next (default value 60). Must be greater than HEALTH_CHECK_TIMEOUT. See [Health](#health).                                                                     |
+| HEALTH_CHECK_TIMEOUT        | Seconds allowed for the health check of one service, after which the service is reported as "Degraded" (default value 5). See [Health](#health).                                                                                          |
 
 *1 DPoP proofs are signed with the first key in `OIDC_JWKS`, which must be a private EC key on
 curve P-256 with `crv` set. The key is checked at startup, and an invalid or missing key stops the
@@ -88,6 +90,12 @@ admin database stamp
 It records the latest version only if the tables match the latest schema, and asks for confirmation.
 
 See [Database schema](../README.md#database-schema) for details.
+
+### Health
+
+`GET /health` returns the health of the services as last checked in the background (every
+HEALTH_CHECK_INTERVAL amount of seconds), with the time of the check in `checked`. The status is "Error" if
+that check is older than three intervals. The response status is always 200.
 
 ### External services
 

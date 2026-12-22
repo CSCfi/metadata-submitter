@@ -26,12 +26,17 @@ services:
         condition: service_started
       postgres-csc:
         condition: service_healthy
+      # Services the health monitor checks before the server starts.
+      mockauth:
+        condition: service_healthy
+      mockkeystone:
+        condition: service_healthy
     healthcheck:
       test: >
-        bash -c 'curl --fail "http://127.0.0.1:5430${API_PREFIX:-}/health" || exit 1'
+        bash -c 'curl --fail --max-time 2 "http://127.0.0.1:5430${API_PREFIX:-}/health" || exit 1'
       interval: 10s
-      timeout: 5s
-      retries: 10
+      timeout: 3s
+      retries: 3
       start_period: 30s
     environment:
       - "DEPLOYMENT=CSC"
@@ -87,13 +92,17 @@ services:
         condition: service_healthy
       openbao-init:
         condition: service_completed_successfully
+      # A service the health monitor checks before the server starts. Not in the demo profile.
+      mockadmin:
+        condition: service_healthy
+        required: false
 
     healthcheck:
       test: >
-        bash -c 'curl --fail "http://127.0.0.1:5431${API_PREFIX:-}/health" || exit 1'
+        bash -c 'curl --fail --max-time 2 "http://127.0.0.1:5431${API_PREFIX:-}/health" || exit 1'
       interval: 10s
-      timeout: 5s
-      retries: 10
+      timeout: 3s
+      retries: 3
       start_period: 30s
     environment:
       - "DEPLOYMENT=NBIS"

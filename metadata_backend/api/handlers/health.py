@@ -1,68 +1,23 @@
 """Health API handler."""
 
-import asyncio
+from fastapi import Request
 
-from ...helpers.logger import LOG
-from ...services.service_handler import HealthHandler
+from ..models.app import app_state
 from ..models.health import Health, ServiceHealth
-from .restapi import RESTAPIHandler
 
 
-class HealthAPIHandler(RESTAPIHandler):
+class HealthAPIHandler:
     """Health API handler."""
 
     @staticmethod
-    async def get_health(handler: HealthHandler) -> tuple[str, Health]:
+    async def get_health_status(request: Request) -> ServiceHealth:
         """
-        Get service health.
+        Get the health of the services, as the background health monitor last found it.
 
-        :param handler: The health handler.
-        :returns: The service health.
+        No service is contacted, so the response does not wait for any. The response status is
+        200 whatever the health is.
         """
-
-        try:
-            return handler.service_name, await handler.get_health()
-        except Exception:
-            LOG.exception(
-                "Unexpected error during health check for service '%s'",
-                handler.service_name,
-            )
-            return handler.service_name, Health.ERROR
-
-    async def get_health_status(self) -> ServiceHealth:
-        """
-        Get service health.
-        """
-        handlers: list[HealthHandler] = [
-            self._handlers.datacite,
-            self._handlers.pid,
-            self._handlers.metax,
-            self._handlers.ror,
-            self._handlers.rems,
-            self._handlers.auth,
-            self._handlers.keystone,
-            self._handlers.admin,
-            self._handlers.database,
-            self._handlers.openbao,
-        ]
-
-        results: list[tuple[str, Health]] = []
-
-        async with asyncio.TaskGroup() as tg:
-            tasks = {tg.create_task(self.get_health(h)): h for h in handlers if h is not None}
-            for task in tasks:
-                key, health = await task
-                results.append((key, health))
-
-        services = dict(results)
-
-        if any(s == Health.DOWN for s in services.values()):
-            status = Health.DOWN
-        elif any(s == Health.ERROR for s in services.values()):
-            status = Health.ERROR
-        elif any(s == Health.DEGRADED for s in services.values()):
-            status = Health.DEGRADED
-        else:
-            status = Health.UP
-
-        return ServiceHealth(status=status, services=services)
+        monitor = app_state(request.app).health_monitor
+        if monitor is None:
+            return ServiceHealth(status=Health.ERROR, services={})
+        return monitor.current()

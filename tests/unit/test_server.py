@@ -1,5 +1,6 @@
 """Tests for server module."""
 
+import asyncio
 import logging
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -9,9 +10,13 @@ from pydantic import ValidationError
 
 from metadata_backend import __version__
 from metadata_backend.api.exceptions import SystemException
+from metadata_backend.api.models.health import Health
+from metadata_backend.api.services.health import HealthMonitor
 from metadata_backend.conf.deployment import Deployment
+from metadata_backend.conf.health import HealthConfig
 from metadata_backend.server import create_app, lifespan, main
 from tests.unit.conftest import set_deployment_env
+from tests.unit.health import FakeHealthHandler
 
 
 def test_main_csc(monkeypatch):
@@ -124,6 +129,31 @@ async def test_logs_server_started_and_stopped(caplog):
             assert caplog.messages == ["Server started"]
 
     assert caplog.messages == ["Server started", "Server stopping", "Server stopped"]
+
+
+async def test_lifespan_runs_health_monitor():
+    """The services are checked once before the server serves, then every interval until it stops."""
+    handler = FakeHealthHandler("rems")
+    app = FastAPI()
+    app.state.health_monitor = HealthMonitor(
+        [handler], HealthConfig(HEALTH_CHECK_INTERVAL=0.05, HEALTH_CHECK_TIMEOUT=0.01)
+    )
+    with (
+        patch("metadata_backend.server.create_engine", AsyncMock()),
+        patch("metadata_backend.server.create_session_factory"),
+        patch("metadata_backend.server.ServiceHandler.close_health_client", AsyncMock()),
+    ):
+        async with lifespan(app):
+            assert handler.calls == 1
+            assert app.state.health_monitor.current().status == Health.UP
+            async with asyncio.timeout(5):
+                while handler.calls < 2:
+                    await asyncio.sleep(0.01)
+
+    # The monitor was stopped.
+    calls = handler.calls
+    await asyncio.sleep(0.15)
+    assert handler.calls == calls
 
 
 def test_create_app_nbis_requires_openbao(monkeypatch, session):

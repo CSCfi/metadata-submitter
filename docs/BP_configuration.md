@@ -37,6 +37,8 @@ individual features are also described in their own documents: importing existin
 | DATABASE_MIGRATE              | Apply database migrations when the server starts (true/false, default false). See [Database](#database).                                                                                                                                                                          |
 | LOG_LEVEL                     | Log level of the server log: "DEBUG", "INFO" (default), "WARNING", "ERROR" or "CRITICAL". Matched case-insensitively. "WARN" and "FATAL" are also accepted. Libraries log warnings and errors only. Log level does not affect audit logs.                                         |
 | LOG_FORMAT                    | Log format: "TEXT" (default) or "JSON", for all logs.                                                                                                                                                                                                                             |
+| HEALTH_CHECK_INTERVAL         | Seconds between the end of one round of health checks and the start of the next (default value 60). Must be greater than HEALTH_CHECK_TIMEOUT. See [Health](#health).                                                                                                             |
+| HEALTH_CHECK_TIMEOUT          | Seconds allowed for the health check of one service, after which the service is reported as "Degraded" (default value 5). See [Health](#health).                                                                                                                                  |
 | DISCOVERY_URL                 | URL used by REMS and DataCite to direct users to the dataset. Must include the placeholder {id}, which is replaced with the dataset ID (e.g., https://datasets.bigpicture.eu/datasets/{id}.html).                                                                                 |
 | DATACITE_API                  | DataCite API URL.                                                                                                                                                                                                                                                                 |
 | DATACITE_USER                 | DataCite user.                                                                                                                                                                                                                                                                    |
@@ -89,3 +91,9 @@ admin database stamp
 It records the latest version only if the tables match the latest schema, and asks for confirmation.
 
 See [Database schema](../README.md#database-schema) for details.
+
+## Health
+
+`GET /health` returns the health of the services as last checked in the background (every
+HEALTH_CHECK_INTERVAL amount of seconds), with the time of the check in `checked`. The status is "Error" if
+that check is older than three intervals. The response status is always 200.
