@@ -7,6 +7,10 @@ Metadata submitter admin CLI, installed as admin. Reads the same environment var
     admin database create
     admin database upgrade
     admin database stamp [<version>]
+    admin sda list-cancelled
+    admin sda retry-cancelled <submission_id>
+
+The sda commands exist only in a deployment that ingests files into SDA (DEPLOYMENT=NBIS).
 """
 
 import argparse
@@ -16,11 +20,15 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, cast
 
+from pydantic import TypeAdapter
 from sqlalchemy import CursorResult, select, update
 
 from metadata_backend.api.exceptions import AppException, UserException
+from metadata_backend.api.services.ingest import CancelledSubmission, SDAIngestRetryService
 from metadata_backend.api.services.openbao import OpenBaoService
 from metadata_backend.database.postgres.models import ObjectEntity
+from metadata_backend.database.postgres.repositories.dispatch import DispatchRepository
+from metadata_backend.database.postgres.repositories.file import FileRepository
 from metadata_backend.database.postgres.repositories.object import ObjectRepository
 from metadata_backend.database.postgres.repositories.submission import SubmissionRepository
 from metadata_backend.database.postgres.repository import (
@@ -37,6 +45,7 @@ from metadata_backend.database.postgres.repository import (
 )
 from metadata_backend.database.postgres.services.object import decode_object, encode_object
 from metadata_backend.database.postgres.services.submission_move import SubmissionMove, SubmissionMoveService
+from metadata_backend.deployment import deployment_profile
 from metadata_backend.helpers.logger import LOG, audit_event
 
 # How many objects are read into memory at a time.
@@ -261,6 +270,42 @@ def stamp_database(revision: str | None = None) -> bool:
     return True
 
 
+def _sda_ingest_retry_service() -> SDAIngestRetryService:
+    return SDAIngestRetryService(SubmissionRepository(), FileRepository(), DispatchRepository())
+
+
+async def sda_list_cancelled() -> list[CancelledSubmission]:
+    """Print the submissions with files whose SDA ingest was cancelled after an error, as a JSON array.
+
+    :returns: The submissions and their cancelled files.
+    """
+    async with _database() as session_factory:
+        async with transaction(session_factory):
+            submissions = await _sda_ingest_retry_service().get_cancelled_submissions()
+
+    print(TypeAdapter(list[CancelledSubmission]).dump_json(submissions, indent=2).decode())
+    return submissions
+
+
+async def sda_retry_cancelled(submission_id: str) -> CancelledSubmission:
+    """Retry the SDA ingest of a submission's files that were cancelled after an error.
+
+    :param submission_id: The submission id.
+    :returns: The submission and the files that will be retried.
+    """
+    async with _database() as session_factory:
+        async with transaction(session_factory):
+            submission = await _sda_ingest_retry_service().retry_cancelled(submission_id)
+
+    LOG.info(
+        "The next ingest scan will retry %d cancelled file(s) of submission '%s': %s.",
+        len(submission.files),
+        submission_id,
+        ", ".join(file.path for file in submission.files),
+    )
+    return submission
+
+
 def main() -> None:
     """Run the admin command given on the command line."""
     parser = argparse.ArgumentParser(description="Metadata submitter admin CLI.")
@@ -310,6 +355,30 @@ def main() -> None:
         "revision", nargs="?", metavar="version", help="The schema version to record. Defaults to the latest."
     )
 
+    # Commands for SDA ingest.
+    if deployment_profile().sda_ingest:
+        sda_commands = commands.add_parser(
+            "sda", help="Commands for the ingest of submission files into NeIC SDA."
+        ).add_subparsers(dest="sda_command", required=True)
+
+        sda_commands.add_parser(
+            "list-cancelled",
+            help=(
+                "List the submissions with files whose SDA ingest was cancelled after an error that SDA reported "
+                "or that a retry will not fix. A cancelled file is not ingested until it is retried with "
+                "retry-cancelled."
+            ),
+        )
+
+        retry_cancelled_parser = sda_commands.add_parser(
+            "retry-cancelled",
+            help=(
+                "Retry the SDA ingest of a submission's files that were cancelled after an error. The next ingest "
+                "scan reads their statuses from SDA again, and cancels again any file that SDA still lists as failed."
+            ),
+        )
+        retry_cancelled_parser.add_argument("submission_id", help="The submission id.")
+
     args = parser.parse_args()
 
     try:
@@ -324,6 +393,12 @@ def main() -> None:
                 upgrade_database()
             elif args.database_command == "stamp":
                 stamp_database(args.revision)
+        elif args.command == "sda":
+            if args.sda_command == "list-cancelled":
+                asyncio.run(sda_list_cancelled())
+            elif args.sda_command == "retry-cancelled":
+                asyncio.run(sda_retry_cancelled(args.submission_id))
+
     except AppException as ex:
         # A refused command is reported without a traceback.
         parser.exit(1, f"Error: {ex}\n")
