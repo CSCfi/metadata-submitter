@@ -9,6 +9,7 @@ from pydantic_string_url import AnyUrl
 from metadata_backend.api.models.datacite import DataCiteMetadata, Publisher
 from metadata_backend.api.processors.exceptions import InvalidDocumentException
 from metadata_backend.api.processors.xml.datacite import _elem, read_datacite_xml
+from metadata_backend.api.processors.xml.processors import XmlProcessor
 
 TEST_FILE = (
     Path(__file__).parent.parent.parent.parent.parent / "test_files" / "xml" / "datacite" / "4.5" / "datacite.xml"
@@ -16,8 +17,7 @@ TEST_FILE = (
 
 
 def test_read_datacite_xml():
-    xml = TEST_FILE.read_bytes()
-    datacite, datacite_xml = read_datacite_xml(xml)
+    datacite = read_datacite_xml(XmlProcessor.parse_xml(TEST_FILE))
     assert_datacite(datacite, saved=False)
 
 

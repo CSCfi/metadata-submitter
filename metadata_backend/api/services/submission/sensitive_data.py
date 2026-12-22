@@ -10,7 +10,7 @@ from ...exceptions import UserException
 from ...json import to_json_dict
 from ...models.models import File
 from ...models.submission import Submission, SubmissionWorkflow
-from ...processors.xml.processors import XmlStringDocumentsProcessor
+from ...processors.xml.processors import XmlDocumentsProcessor
 from ..accession import generate_sd_accession
 from ..project import ProjectService
 from .submission import ObjectSubmission, ObjectSubmissionService
@@ -39,7 +39,7 @@ class SensitiveDataObjectSubmissionService(ObjectSubmissionService):
         :param file_service: The Postgres file service.
         """
 
-        self._submission_document: str | None = None
+        self._submission_document: dict[str, Any] | None = None
 
         super().__init__(
             project_service=project_service,
@@ -52,15 +52,16 @@ class SensitiveDataObjectSubmissionService(ObjectSubmissionService):
         )
 
     @override
-    def create_processor(self, objects: list[ObjectSubmission]) -> XmlStringDocumentsProcessor | None:
+    def create_processor(self, objects: list[ObjectSubmission]) -> XmlDocumentsProcessor | None:
         """
         Create XML documents processor.
 
         :param objects: The metadata object documents.
         :return: the XML documents processor.
+        :raises UserException: If the submission document is not a JSON object in UTF-8.
         """
 
-        self._submission_document = self._get_object(objects).document
+        self._submission_document = self._parse_submission_document(self._get_object(objects))
 
         return None
 
@@ -85,7 +86,7 @@ class SensitiveDataObjectSubmissionService(ObjectSubmissionService):
         """
 
         return Submission.model_validate(
-            self._parse_submission_document(),
+            self._submission_document,
             context={"projectId": project_id, "workflow": SubmissionWorkflow.SD.value},
         )
 
@@ -97,20 +98,23 @@ class SensitiveDataObjectSubmissionService(ObjectSubmissionService):
         :param old_submission: The existing submission.
         :return: The submission document.
         """
-        changes = self._parse_submission_document()
-
         # Merge changes to the existing submission document.
-        return Submission.model_validate({**to_json_dict(old_submission), **changes})
+        return Submission.model_validate({**to_json_dict(old_submission), **self._submission_document})
 
-    def _parse_submission_document(self) -> dict[str, Any]:
+    @staticmethod
+    def _parse_submission_document(obj: ObjectSubmission) -> dict[str, Any]:
         """
         Parse the submission document as a JSON object.
 
+        :param obj: The submitted file.
         :return: The parsed submission document.
-        :raises UserException: If the document is not a JSON object.
+        :raises UserException: If the document is not a JSON object in UTF-8.
         """
         try:
-            document = json.loads(self._submission_document)
+            # JSON is always UTF-8 (RFC 8259).
+            document = json.loads(obj.document.decode("utf-8"))
+        except UnicodeDecodeError as e:
+            raise UserException(f"Could not decode file '{obj.filename}' as UTF-8") from e
         except json.JSONDecodeError as e:
             raise UserException(f"The '{SD_FILE}' document is not valid JSON: {e}") from e
         if not isinstance(document, dict):

@@ -15,7 +15,7 @@ from ...models.sda import DatasetFile, DatasetStatus
 from ...models.submission import Rems, Submission
 from ...processors.models import ObjectIdentifier
 from ...processors.xml.bigpicture import BP_DATASET_OBJECT_TYPE, BP_DATASET_SCHEMA
-from ...processors.xml.processors import XmlStringDocumentsProcessor
+from ...processors.xml.processors import XmlDocumentsProcessor
 from ..accession import generate_bp_accession_prefix, is_bp_accession
 from ..bigpicture import (
     BP_INGESTED_METADATA_FILE_PATHS,
@@ -84,7 +84,7 @@ class BigpictureObjectImportService(BigpictureObjectSubmissionService):
         self._rems_handler = rems_handler
 
     @override
-    def create_processor(self, objects: list[ObjectSubmission]) -> XmlStringDocumentsProcessor | None:
+    def create_processor(self, objects: list[ObjectSubmission]) -> XmlDocumentsProcessor | None:
         processor = super().create_processor(objects)
         if self._datacite_xml is not None:
             raise UserException("DataCite XML is not supported when importing a dataset.")

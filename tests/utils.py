@@ -146,7 +146,7 @@ def bp_objects(
             if not is_clinical and name == "policy.xml":
                 assert _BP_CLINICAL_POLICY in document, f"Expected '{_BP_CLINICAL_POLICY}' in {file}"
                 document = document.replace(_BP_CLINICAL_POLICY, _BP_NON_CLINICAL_POLICY)
-            objects.append(ObjectSubmission(filename=file.name, document=document))
+            objects.append(ObjectSubmission(filename=file.name, document=document.encode()))
 
     return objects, files
 
@@ -165,7 +165,9 @@ def bp_objects_with_dataset_id(
     return [
         ObjectSubmission(
             filename=o.filename,
-            document=o.document.replace('<DATASET alias="1">', f'<DATASET alias="1" accession="{dataset_id}">'),
+            document=o.document.replace(
+                b'<DATASET alias="1">', f'<DATASET alias="1" accession="{dataset_id}">'.encode()
+            ),
         )
         if o.filename == "dataset.xml"
         else o
@@ -182,7 +184,7 @@ def bp_objects_without_landing_page(objects: list[ObjectSubmission]) -> list[Obj
     return [
         ObjectSubmission(
             filename=o.filename,
-            document=re.sub(r"\s*<LANDING_PAGE_REF [^>]*/>", "", o.document)
+            document=re.sub(rb"\s*<LANDING_PAGE_REF [^>]*/>", b"", o.document)
             if o.filename == "dataset.xml"
             else o.document,
         )

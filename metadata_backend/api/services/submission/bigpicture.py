@@ -16,6 +16,7 @@ from ...exceptions import SystemException, UserException
 from ...models.datacite import DataCiteMetadata
 from ...models.models import File
 from ...models.submission import Rems, Submission, SubmissionMetadata, SubmissionWorkflow
+from ...processors.exceptions import invalid_documents_as_user_errors
 from ...processors.xml.bigpicture import (
     BP_ANNOTATION_OBJECT_TYPE,
     BP_ANNOTATION_PATH,
@@ -46,7 +47,7 @@ from ...processors.xml.bigpicture import (
     get_bp_version_from_documents,
 )
 from ...processors.xml.datacite import DATACITE_OBJECT_TYPE, read_datacite_xml
-from ...processors.xml.processors import XmlDocumentsProcessor, XmlObjectProcessor, XmlStringDocumentsProcessor
+from ...processors.xml.processors import XmlDocumentsProcessor, XmlObjectProcessor, XmlProcessor
 from ..accession import generate_bp_accession
 from ..project import ProjectService
 from .bigpicture_policy import (
@@ -337,7 +338,7 @@ class BigpictureObjectSubmissionService(ObjectSubmissionService):
 
         self._datacite: DataCiteMetadata | None = None
         self._datacite_xml: ElementTree | None = None
-        self._processor: XmlStringDocumentsProcessor | None = None
+        self._processor: XmlDocumentsProcessor | None = None
 
         super().__init__(
             project_service=project_service,
@@ -350,7 +351,7 @@ class BigpictureObjectSubmissionService(ObjectSubmissionService):
         )
 
     @override
-    def create_processor(self, objects: list[ObjectSubmission]) -> XmlStringDocumentsProcessor | None:
+    def create_processor(self, objects: list[ObjectSubmission]) -> XmlDocumentsProcessor | None:
         """
         Create XML documents processor.
 
@@ -367,7 +368,7 @@ class BigpictureObjectSubmissionService(ObjectSubmissionService):
     @staticmethod
     def _create_processor(
         objects: list[ObjectSubmission],
-    ) -> tuple[XmlStringDocumentsProcessor, DataCiteMetadata | None, ElementTree | None]:
+    ) -> tuple[XmlDocumentsProcessor, DataCiteMetadata | None, ElementTree | None]:
         """
         Return XML documents processor for Bigpicture XMLs (excl. DataCite XML),
         datacite metadata, and the DataCite XML.
@@ -383,12 +384,26 @@ class BigpictureObjectSubmissionService(ObjectSubmissionService):
         datacite = None
         datacite_xml = None
         if datacite_object:
-            datacite, datacite_xml = read_datacite_xml(datacite_object.document)
+            datacite_xml = BigpictureObjectSubmissionService._parse_object(datacite_object)
+            datacite = read_datacite_xml(datacite_xml)
 
         # Create processor for Bigpicture XMLs.
-        version = get_bp_version_from_documents([o.document for o in bp_objects])
-        processor = XmlStringDocumentsProcessor(BP_XML_OBJECT_CONFIGS[version], [o.document for o in bp_objects])
+        xmls = [BigpictureObjectSubmissionService._parse_object(o) for o in bp_objects]
+        version = get_bp_version_from_documents(xmls)
+        processor = XmlDocumentsProcessor(BP_XML_OBJECT_CONFIGS[version], xmls)
         return processor, datacite, datacite_xml
+
+    @staticmethod
+    def _parse_object(obj: ObjectSubmission) -> ElementTree:
+        """
+        Parse a submitted XML file.
+
+        :param obj: The submitted file.
+        :return: The XML element tree.
+        :raises UserException: If the file is not well-formed XML, naming the file.
+        """
+        with invalid_documents_as_user_errors(obj.filename):
+            return XmlProcessor.parse_xml(obj.document)
 
     @override
     async def validate_update(self, submission_id: str) -> None:

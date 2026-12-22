@@ -38,7 +38,7 @@ def _sda_files() -> list[DatasetFile]:
 
 def _multipart_xmls(dataset_id: str) -> list[tuple[str, tuple[str, io.BytesIO, str]]]:
     return [
-        (o.filename, (o.filename, io.BytesIO(o.document.encode()), "application/xml"))
+        (o.filename, (o.filename, io.BytesIO(o.document), "application/xml"))
         for o in bp_objects_with_dataset_id(dataset_id)
     ]
 

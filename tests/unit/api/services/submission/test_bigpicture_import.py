@@ -91,9 +91,11 @@ def _sda_files(version: BigpictureVersion = BigpictureVersion.V2_0) -> list[Data
 
 
 def _replace_in_xml(objects: list[ObjectSubmission], filename: str, old: str, new: str) -> list[ObjectSubmission]:
-    assert any(o.filename == filename and old in o.document for o in objects)
+    assert any(o.filename == filename and old.encode() in o.document for o in objects)
     return [
-        ObjectSubmission(filename=o.filename, document=o.document.replace(old, new)) if o.filename == filename else o
+        ObjectSubmission(filename=o.filename, document=o.document.replace(old.encode(), new.encode()))
+        if o.filename == filename
+        else o
         for o in objects
     ]
 
