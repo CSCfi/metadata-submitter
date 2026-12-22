@@ -17,7 +17,7 @@ from metadata_backend.api.processors.xml.bigpicture import (
     BP_XML_OBJECT_CONFIGS,
     BigpictureVersion,
 )
-from metadata_backend.api.processors.xml.processors import XmlObjectProcessor, XmlStringDocumentsProcessor
+from metadata_backend.api.processors.xml.processors import XmlDocumentsProcessor, XmlObjectProcessor
 from metadata_backend.api.services.submission.bigpicture import BP_FILES
 from metadata_backend.api.services.submission.bigpicture_attributes import (
     BP_ATTRIBUTE_TYPE_STRING,
@@ -100,13 +100,13 @@ def _example_policy_xml(version: BigpictureVersion) -> str:
     return XmlObjectProcessor.write_xml(_example_policy_processor(version).xml)
 
 
-def _example_documents_processor(version: BigpictureVersion) -> XmlStringDocumentsProcessor:
+def _example_documents_processor(version: BigpictureVersion) -> XmlDocumentsProcessor:
     """The example Bigpicture documents of the version."""
 
     directory = SUBMISSION_DIR.parent / version
-    documents = [(directory / name).read_text(encoding="utf-8") for name in BP_FILES if (directory / name).is_file()]
+    documents = [XmlObjectProcessor.parse_xml(directory / name) for name in BP_FILES if (directory / name).is_file()]
 
-    return XmlStringDocumentsProcessor(BP_XML_OBJECT_CONFIGS[version], documents)
+    return XmlDocumentsProcessor(BP_XML_OBJECT_CONFIGS[version], documents)
 
 
 # The allowed geographical distributions of the metadata standard v2.0.0, other than Worldwide.

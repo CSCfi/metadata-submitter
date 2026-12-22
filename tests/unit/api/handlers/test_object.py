@@ -1003,7 +1003,8 @@ async def test_submission_bp_user_error(nbis_client):
         problem_json = response.json()
         assert problem_json["detail"] == "User error"
         assert problem_json["errors"] == [
-            "Premature end of data in tag POLICY line 1, line 1, column 9 (<string>, line 1)"
+            "Could not read file 'policy.xml': Premature end of data in tag POLICY line 1, line 1, column 9 "
+            "(<string>, line 1)"
         ]
 
     with patch_get_user_projects, patch_verify_user_project, patch_verify_user:
@@ -1363,7 +1364,7 @@ async def assert_bp_metadata_objects(nbis_client, expected_submission, object_ty
             if object_type == DATACITE_OBJECT_TYPE:
                 assert response.status_code == 200
                 # Read and validate DataCite XML.
-                read_datacite_xml(response.content)
+                read_datacite_xml(XmlProcessor.parse_xml(response.content))
             else:
                 # Multiple documents may be returned.
                 await _assert_xml_objects(
@@ -1378,7 +1379,7 @@ async def assert_bp_metadata_objects(nbis_client, expected_submission, object_ty
             elif object_type == DATACITE_OBJECT_TYPE:
                 assert response.status_code == 200
                 # Read and validate DataCite XML.
-                read_datacite_xml(response.content)
+                read_datacite_xml(XmlProcessor.parse_xml(response.content))
             else:
                 # Multiple documents may be returned.
                 await _assert_xml_objects(
@@ -1596,3 +1597,63 @@ async def test_get_objects_bp_unknown_type(nbis_client, path):
         response = nbis_client.get(f"{api_prefix_v1}/submissions/{submission_id}/{path}?objectType=unknown")
         assert response.status_code == 400
         assert "Unknown object type: unknown" in response.text
+
+
+# European letters, punctuation and symbols in windows-1252.
+WINDOWS_1252_TEXT = (
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZÅÄÖŠŽabcdefghijklmnopqrstuvwxyzåäöšž"
+    "ÀÁÂÃÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕØÙÚÛÜÝÞŸŒàáâãæçèéêëìíîïðñòóôõøùúûüýþÿßœ"
+    "‘’“”–—…«»¿¡€£©®™°±×µ§½"
+)
+
+
+async def test_submission_bp_xml_encoding(nbis_client):
+    """Test that XML is read in the encoding it declares, and stored and returned with its text unchanged."""
+
+    api_prefix_v1 = deployment_config().API_PREFIX_V1
+    encoding = "windows-1252"
+    title = WINDOWS_1252_TEXT
+
+    _, files = bp_submission_documents(is_datacite=False)
+    dataset = files["dataset.xml"].getvalue().decode("utf-8").replace("test_title", title)
+    files["dataset.xml"] = io.BytesIO(f'<?xml version="1.0" encoding="{encoding}"?>{dataset}'.encode(encoding))
+
+    with patch_get_user_projects, patch_verify_user_project, patch_verify_user:
+        response = nbis_client.post(f"{api_prefix_v1}/submit", files=prepare_file_data_bp(files))
+        assert response.status_code == 200, response.text
+        submission = Submission.model_validate(response.json())
+        assert submission.title == title
+
+        docs_url = f"{api_prefix_v1}/submissions/{submission.submissionId}/objects/docs"
+        response = nbis_client.get(f"{docs_url}?objectType={BP_DATASET_OBJECT_TYPE}")
+        assert response.status_code == 200, response.text
+        assert XmlProcessor.parse_xml(response.content).getroot().findtext("DATASET/TITLE") == title
+
+
+async def test_submission_bp_schema_error_has_submitted_line_number(nbis_client):
+    """Test that a schema validation error gives the line number in the submitted file, counting its comments."""
+
+    _, files = bp_submission_documents(is_datacite=False)
+    policy = files["policy.xml"].getvalue().decode("utf-8").replace("</POLICY>", "\n\n<INVALID/></POLICY>")
+    policy = f'<?xml version="1.0" encoding="UTF-8"?>\n<!--\n  A comment\n-->\n{policy}'
+    invalid_line = policy[: policy.index("<INVALID/>")].count("\n") + 1
+    files["policy.xml"] = io.BytesIO(policy.encode("utf-8"))
+
+    with patch_get_user_projects, patch_verify_user_project, patch_verify_user:
+        response = nbis_client.post(f"{deployment_config().API_PREFIX_V1}/submit", files=prepare_file_data_bp(files))
+
+    assert response.status_code == 400, response.text
+    assert f"Line {invalid_line}: Element 'INVALID'" in response.json()["errors"][0]
+
+
+async def test_submission_sd_non_utf8_refused(csc_client):
+    """Test that a submission.json that is not UTF-8 is a user error."""
+
+    files = prepare_file_data_sd(io.BytesIO('{"title": "ä"}'.encode("latin-1")))
+    with patch_verify_user_project, patch_verify_user:
+        response = csc_client.post(
+            f"{deployment_config().API_PREFIX_V1}/submit?projectId={MOCK_PROJECT_ID}", files=files
+        )
+
+    assert response.status_code == 400, response.text
+    assert response.json()["errors"] == ["Could not decode file 'submission.json' as UTF-8"]

@@ -1,14 +1,13 @@
 import re
 from collections.abc import AsyncIterator, Iterable
 from enum import StrEnum
-from io import BytesIO
 from pathlib import Path
 
 from lxml import etree
 from lxml.etree import _Element as Element  # noqa
+from lxml.etree import _ElementTree as ElementTree  # noqa
 
 from ...exceptions import UserException
-from ..exceptions import InvalidDocumentException
 from .models import XmlIdentifierPath, XmlObjectConfig, XmlObjectPaths, XmlReferencePaths, xml_schema_path
 from .processors import XmlDocumentProcessor, XmlObjectProcessor, XmlProcessor
 
@@ -383,28 +382,22 @@ BP_XML_OBJECT_CONFIGS = {
 }
 
 
-def get_bp_version_from_documents(xml_docs: Iterable[str | bytes]) -> BigpictureVersion:
+def get_bp_version_from_documents(xmls: Iterable[ElementTree]) -> BigpictureVersion:
     """
     Return the Bigpicture metadata version of the submitted XML documents.
 
     The version must be declared in dataset METADATA_STANDARD attribute.
 
-    :param xml_docs: The Bigpicture XML documents, excluding the DataCite XML.
+    :param xmls: The Bigpicture XML documents, excluding the DataCite XML.
     :returns: The Bigpicture metadata standard version.
     :raises UserException: If the dataset or the version is missing, or the version is conflicting
     or not supported.
     """
     versions: set[BigpictureVersion] = set()
-    for xml in xml_docs:
-        if isinstance(xml, str):
-            xml = xml.encode("utf-8")
-        try:
-            _, root = next(etree.iterparse(BytesIO(xml), events=("start",)))
-        except etree.XMLSyntaxError as e:
-            raise InvalidDocumentException(str(e)) from e
-        if root.tag not in (BP_DATASET_SET_PATH.lstrip("/"), BP_DATASET_PATH.lstrip("/")):
-            continue
-        versions.add(get_bp_version_from_dataset(XmlProcessor.parse_xml(xml).getroot()))
+    for xml in xmls:
+        root = xml.getroot()
+        if root.tag in (BP_DATASET_SET_PATH.lstrip("/"), BP_DATASET_PATH.lstrip("/")):
+            versions.add(get_bp_version_from_dataset(root))
 
     if not versions:
         # As the XML documents processor would report it.

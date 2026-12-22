@@ -75,10 +75,10 @@ from metadata_backend.api.processors.xml.bigpicture import (
 )
 from metadata_backend.api.processors.xml.exceptions import SchemaValidationException
 from metadata_backend.api.processors.xml.processors import (
+    XmlDocumentsProcessor,
     XmlFileDocumentsProcessor,
     XmlObjectProcessor,
     XmlProcessor,
-    XmlStringDocumentsProcessor,
 )
 from metadata_backend.api.services.submission.bigpicture import (
     BP_FILES,
@@ -1168,7 +1168,7 @@ def _bp_objects(
             old, new = replacements[name.removesuffix(".xml")]
             assert old in document
             document = document.replace(old, new)
-        objects.append(ObjectSubmission(filename=name, document=document))
+        objects.append(ObjectSubmission(filename=name, document=document.encode()))
     return objects
 
 
@@ -1410,7 +1410,7 @@ def _bp_submission_service() -> BigpictureObjectSubmissionService:
     return BigpictureObjectSubmissionService(None, None, None, None)  # type: ignore[arg-type]
 
 
-def _bp_documents_processor(*, exclude: str | None = None, **policy_values: str) -> XmlStringDocumentsProcessor:
+def _bp_documents_processor(*, exclude: str | None = None, **policy_values: str) -> XmlDocumentsProcessor:
     """A processor over the whole Bigpicture document set.
 
     :param exclude: A document left out of the submission.
@@ -1429,9 +1429,9 @@ def _bp_documents_processor(*, exclude: str | None = None, **policy_values: str)
                     rf"(<TAG>{tag}</TAG>\s*<VALUE>)[^<]*(</VALUE>)", rf"\g<1>{value}\g<2>", document
                 )
                 assert count == 1, f"'{tag}' is given {count} times in {name} rather than once"
-        documents.append(document)
+        documents.append(XmlProcessor.parse_xml(document))
 
-    return XmlStringDocumentsProcessor(BP_XML_OBJECT_CONFIG_2, documents)
+    return XmlDocumentsProcessor(BP_XML_OBJECT_CONFIG_2, documents)
 
 
 def test_validate_documents_accepts_the_whole_document_set():
@@ -1485,10 +1485,6 @@ def test_bp_documents_reject_a_missing_mandatory_metadata_object():
             ["<DATASET_SET><DATASET><METADATA_STANDARD> 3.0.1 </METADATA_STANDARD></DATASET></DATASET_SET>"],
             BigpictureVersion.V3_0,
         ),
-        (
-            [b"<DATASET_SET><DATASET><METADATA_STANDARD>3.0.0</METADATA_STANDARD></DATASET></DATASET_SET>"],
-            BigpictureVersion.V3_0,
-        ),
         (["<DATASET><METADATA_STANDARD>3.0.0</METADATA_STANDARD></DATASET>"], BigpictureVersion.V3_0),
         (
             [
@@ -1501,7 +1497,7 @@ def test_bp_documents_reject_a_missing_mandatory_metadata_object():
     ],
 )
 def test_get_bp_version_from_documents(xml_docs, expected_version):
-    assert get_bp_version_from_documents(xml_docs) == expected_version
+    assert get_bp_version_from_documents([XmlProcessor.parse_xml(xml) for xml in xml_docs]) == expected_version
 
 
 @pytest.mark.parametrize(
@@ -1533,7 +1529,7 @@ def test_get_bp_version_from_documents(xml_docs, expected_version):
 )
 def test_get_bp_version_from_documents_error(xml_docs, expected_error):
     with pytest.raises(UserException, match=expected_error):
-        get_bp_version_from_documents(xml_docs)
+        get_bp_version_from_documents([XmlProcessor.parse_xml(xml) for xml in xml_docs])
 
 
 @pytest.mark.parametrize(

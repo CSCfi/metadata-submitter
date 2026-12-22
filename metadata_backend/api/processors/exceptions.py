@@ -16,13 +16,16 @@ class InvalidDocumentException(SystemException):
 
 
 @contextmanager
-def invalid_documents_as_user_errors() -> Iterator[None]:
+def invalid_documents_as_user_errors(filename: str | None = None) -> Iterator[None]:
     """
     Report invalid documents as user errors when documents are being submitted.
 
+    :param filename: The name of the submitted file, to name in the error, if the document is one file.
     :raises UserException: If a submitted document is invalid.
     """
     try:
         yield
     except InvalidDocumentException as e:
-        raise UserException(str(e)) from e
+        if filename is None:
+            raise UserException(str(e)) from e
+        raise UserException(f"Could not read file '{filename}': {e}") from e

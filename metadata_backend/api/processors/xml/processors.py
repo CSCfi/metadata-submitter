@@ -1,6 +1,7 @@
 """XML metadata object processor to inject accession numbers."""
 
 import os
+import re
 from abc import ABC, abstractmethod
 from itertools import chain
 from pathlib import Path
@@ -29,37 +30,102 @@ from .models import (
 #
 
 
+def _xml_parser(encoding: str | None = None) -> etree.XMLParser:
+    """
+    The parser of every XML document.
+
+    :param encoding: The encoding to read the XML in, whatever it declares. None follows the declaration.
+    :return: The parser.
+    """
+
+    # Resolve only entities the document defines itself, and never load a DTD or fetch from the
+    # network, so that a submitted document cannot read server files or URLs. An external entity is
+    # rejected as undefined rather than kept, so it is never stored for a later reader to resolve.
+    return etree.XMLParser(
+        remove_blank_text=True,
+        remove_comments=True,
+        resolve_entities="internal",
+        load_dtd=False,
+        no_network=True,
+        encoding=encoding,
+    )
+
+
+# Matches XML files that declare a single-byte encoding: ISO-8859, windows-125x or US-ASCII, by any of their common
+# names, such as <?xml version="1.0" encoding="ISO-8859-1"?>. Files encoded using UTF-16 or UTF-32 never match.
+_SINGLE_BYTE_DECLARATION_PATTERN = re.compile(
+    rb"""<\?xml\s[^>]*?\sencoding\s*=\s*["'](iso[-_]?8859|iso-latin|latin|windows-125|cp125|ms-|us-ascii|ascii)""",
+    re.IGNORECASE,
+)
+
+
+def _is_utf8_despite_declaration(xml: bytes) -> bool:
+    """
+    Whether XML is UTF-8 even when it declares a single-byte encoding: ISO-8859, windows-125x or US-ASCII.
+
+    A file is often saved as UTF-8, which editors use by default, with a declaration copied from a template or an
+    older file, such as encoding="ISO-8859-1". Read in the declared encoding, its non-ASCII text would be stored
+    silently corrupted, for example "ä" as "Ã¤", and then sent to DataCite, REMS and SDA.
+
+    Non-ASCII text in these encodings is rarely valid UTF-8. In multi-byte encodings such as GBK it more often is, so
+    their declaration is trusted.
+
+    :param xml: The XML.
+    :returns: True if the XML declares a single-byte encoding but is valid UTF-8.
+    """
+
+    if not _SINGLE_BYTE_DECLARATION_PATTERN.match(xml):
+        # Trust the declaration of any other encoding, such as GBK.
+        return False
+    try:
+        xml.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _parse_xml_bytes(xml: bytes) -> ElementTree:
+    """
+    Parse XML bytes in the encoding they declare, unless they are UTF-8 that declares a single-byte encoding.
+
+    :param xml: The XML.
+    :returns: The XML element tree.
+    :raises etree.XMLSyntaxError: If the XML is not well-formed.
+    """
+
+    encoding = "utf-8" if _is_utf8_despite_declaration(xml) else None
+    return etree.fromstring(xml, _xml_parser(encoding=encoding)).getroottree()
+
+
 class XmlProcessor(ABC):
     """Abstract base class for processing XML metadata objects."""
 
     @staticmethod
     def parse_xml(xml: str | bytes | Path | IO[bytes]) -> ElementTree:
         """
-        Parse XML string into an element tree with normalized whitespace.
+        Parse XML into an element tree with normalized whitespace.
+
+        Bytes and files are decoded in the encoding given by their byte order mark or declaration, or as UTF-8 if
+        they have neither or are misdeclared UTF-8 (see _is_utf8_despite_declaration). Text is already decoded, so its
+        encoding declaration is ignored.
 
         :param xml: XML contents or file to parse.
         :return: XML element tree.
         :raises InvalidDocumentException: If the XML is not well-formed.
         """
 
-        # Resolve only entities the document defines itself, and never load a DTD or fetch from the
-        # network, so that a submitted document cannot read server files or URLs. An external entity is
-        # rejected as undefined rather than kept, so it is never stored for a later reader to resolve.
-        parser = etree.XMLParser(
-            remove_blank_text=True, remove_comments=True, resolve_entities="internal", load_dtd=False, no_network=True
-        )
-
         try:
-            if isinstance(xml, Path):
-                return etree.parse(str(xml), parser)
-
-            if hasattr(xml, "read"):  # IO[bytes]
-                return etree.parse(xml, parser)
-
+            # Text is Unicode characters, already decoded from bytes, so its
+            # declared encoding no longer applies.
             if isinstance(xml, str):
-                xml = xml.encode("utf-8")
-
-            return etree.ElementTree(etree.fromstring(xml, parser))
+                return etree.fromstring(xml.encode("utf-8"), _xml_parser(encoding="utf-8")).getroottree()
+            # Read files into bytes, so that they are decoded as uploaded bytes are.
+            if isinstance(xml, Path):
+                xml = xml.read_bytes()
+            elif not isinstance(xml, bytes):  # IO[bytes]
+                xml = xml.read()
+            # Decode bytes in their declared encoding, unless they are misdeclared UTF-8.
+            return _parse_xml_bytes(xml)
         except etree.XMLSyntaxError as e:
             raise InvalidDocumentException(str(e)) from e
 
@@ -1243,26 +1309,6 @@ class XmlDocumentsProcessor(XmlProcessor, DocumentsProcessor):
         :return: metadata object references without ids.
         """
         return list(chain.from_iterable(processor.get_references_without_ids() for processor in self.xml_processors))
-
-
-class XmlStringDocumentsProcessor(XmlDocumentsProcessor):
-    """Process one or more XML documents provided as strings."""
-
-    def __init__(
-        self,
-        config: XmlObjectConfig,
-        documents: list[str],
-    ) -> None:
-        """
-        Process one or more XML documents provided as strings.
-
-        :param config: Configuration object for XML processing.
-        :param documents: List of XML document strings.
-        """
-        # Parse each string into an ElementTree
-        xmls: list[ElementTree] = [XmlObjectProcessor.parse_xml(doc) for doc in documents]
-
-        super().__init__(config, xmls)
 
 
 class XmlFileDocumentsProcessor(XmlDocumentsProcessor):

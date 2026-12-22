@@ -39,9 +39,13 @@ def _replace_object_document(
 
     for obj in objects:
         if obj.filename == filename:
-            if old_value not in obj.document:
+            if old_value.encode() not in obj.document:
                 raise AssertionError(f"Expected '{old_value}' in {filename} fixture.")
-            updated.append(ObjectSubmission(filename=obj.filename, document=obj.document.replace(old_value, new_value)))
+            updated.append(
+                ObjectSubmission(
+                    filename=obj.filename, document=obj.document.replace(old_value.encode(), new_value.encode())
+                )
+            )
             replaced = True
         else:
             updated.append(obj)
@@ -165,7 +169,7 @@ def test_validate_documents_adds_missing_dataset_references(version):
     objects = [
         ObjectSubmission(
             filename=o.filename,
-            document=re.sub(r"<(IMAGE|ANNOTATION|OBSERVATION)_REF [^>]*/>", "", o.document)
+            document=re.sub(rb"<(IMAGE|ANNOTATION|OBSERVATION)_REF [^>]*/>", b"", o.document)
             if o.filename == "dataset.xml"
             else o.document,
         )

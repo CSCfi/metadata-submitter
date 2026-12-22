@@ -89,14 +89,12 @@ def _attr_text(node: Element | list[Element] | None, attr: str) -> str | None:
     return cast(str, val.strip()) if val else None
 
 
-def read_datacite_xml(source: str | bytes) -> tuple[DataCiteMetadata, ElementTree]:
-    """Read DataCite XML and return datacite metadata and DataCite XML element tree.
+def read_datacite_xml(xml: ElementTree) -> DataCiteMetadata:
+    """Validate DataCite XML and read its metadata.
 
-    :param source: The DataCite XML.
-    :returns: datacite metadata and DataCite XML element tree.
+    :param xml: The DataCite XML element tree.
+    :returns: The DataCite metadata.
     """
-    xml = XmlProcessor.parse_xml(source)
-
     XmlProcessor.validate_schema(xml, str(DATACITE_XML_SCHEMA_DIR), "metadata.xsd")
 
     def _xpath(el: Element, path: str) -> list[Element]:
@@ -391,4 +389,4 @@ def read_datacite_xml(source: str | bytes) -> tuple[DataCiteMetadata, ElementTre
         fundingReferences=funding_references or None,
     )
 
-    return metadata, xml
+    return metadata

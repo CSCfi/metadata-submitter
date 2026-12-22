@@ -27,7 +27,8 @@ class ObjectSubmission(BaseModel):
     """Metadata object submission file."""
 
     filename: str
-    document: str
+    # The submitted file's bytes, unchanged. An XML file can declare its own encoding, so the XML parser decodes it.
+    document: bytes
 
     model_config = {"frozen": True}
 

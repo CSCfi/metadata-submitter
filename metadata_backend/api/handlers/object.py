@@ -14,7 +14,6 @@ from ...api.dependencies import (
 )
 from ...conf.deployment import deployment_config
 from ...database.postgres.services.submission import UnknownSubmissionUserException
-from ...helpers.logger import LOG
 from ..exceptions import ForbiddenUserException, SystemException, UserException
 from ..models.models import Object
 from ..models.submission import Submission
@@ -412,14 +411,7 @@ class ObjectAPIHandler(RESTAPIHandler):
 
         for file in files:
             if file.filename:
-                content = await file.read()
-                try:
-                    document = content.decode("utf-8")
-                except UnicodeDecodeError:
-                    LOG.error(f"Could not decode file '{file.filename}' as UTF-8")
-                    raise UserException(f"Could not decode file '{file.filename}' as UTF-8")
-
-                objects.append(ObjectSubmission(filename=file.filename, document=document))
+                objects.append(ObjectSubmission(filename=file.filename, document=await file.read()))
 
         if not objects:
             raise UserException("No files in the multipart request")
