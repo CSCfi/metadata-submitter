@@ -9,6 +9,10 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 
 ### Changed
 
+- (admins) /health answers at once, so container probes can use a short timeout, for example every 10 s, with a 3 s timeout and 3 retries.
+- (admins) `/health` returns the result of the last background check without contacting any service, so it answers at once. Its status is "Error" if that check is older than three check intervals.
+- Docker Compose API containers wait for the mock services they check to be healthy, and their health probe is tightened (every 10 s, 3 s timeout, 3 retries).
+- Each health check is limited by the monitor's timeout, and a check that exceeds it reports the service as degraded. The health check HTTP client no longer has a timeout of its own.
 - (admins) The documentation describes the supported ways to create and migrate the schema, and that the API's database user owns it.
 - (admins) With DATABASE_MIGRATE=true, the server does not start if the database has the tables but records no schema version. Record the version with `admin database stamp`. `admin database upgrade` refuses such a database too.
 - The Docker build context excludes `.env` and local tool files.
@@ -42,6 +46,9 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 
 ### Added
 
+- (admins) `HEALTH_CHECK_INTERVAL` (default 60 s) and `HEALTH_CHECK_TIMEOUT` (default 5 s) environment variables. The timeout must be less than the interval.
+- (users) The `/health` response includes `checked`, the time the services were last checked.
+- Background health monitor (`HealthMonitor`) that checks the external services and the database when the server starts and then continuously on a schedule.
 - The REMS integration tests and a new Bigpicture dataset test check that non-ASCII letters, punctuation and symbols are accepted and returned unchanged.
 - (admins) The admin CLI is installed as the `admin` command, which is on the PATH in the server image, with new commands `database create`, `database upgrade` and `database stamp [version]`.
 - An integration test that checks create.sql against the models, and shared SQLite test helpers for the schema tests.
