@@ -38,6 +38,11 @@ admin database create
 admin database upgrade
 # Record the schema version of tables that have none, without changing them
 admin database stamp [<version>]
+# List the submissions with files whose SDA ingest was cancelled after an error. The sda commands exist only in a
+# deployment whose profile sets sda_ingest (NBIS), so they need DEPLOYMENT=NBIS, as the server does.
+admin sda list-cancelled
+# Retry the SDA ingest of a submission's cancelled files
+admin sda retry-cancelled <submission_id>
 
 # Run the API server with its database and mock services
 docker compose --profile dev up --build
@@ -130,6 +135,36 @@ The response status is always 200, so the container probe (`docker-compose.yml`:
 because another service is down. The API containers depend on the mocks they check being healthy, so that
 the integration tests, which expect every service `Up`, never read a startup round taken before a mock was
 up. In the `demo` profile the NBIS API runs without mockadmin, so that dependency is `required: false`.
+
+### Cancelled ingest
+
+The Bigpicture ingest scanner cancels the ingest of a file that ends in an error a retry will not fix: one that SDA
+lists as failed, or no longer lists after a transient error (both `user_error`, told apart by `ingest_error`), or one
+whose ingest step failed with an unexpected error of our own (`permanent_error`, `_classify_admin_error`). Every failed
+Admin API request is transient, whatever its status. SDA returns 404 when the file is not in the status that the
+request needs (`uploaded` for ingest, `verified` for the accession), for example because an earlier request that timed
+out was accepted after all, and SDA before v4.1.0 returns 400 for that, at least for the accession. So a 400 does not
+show that the request is invalid, and an invalid request is sent again until an operator looks into it. It has been
+confirmed with SDA that SDA does not retry a file it has reported as failed. The cancelled state is the file row itself, with no schema change: `ingest_status = 'error'`
+with one of those two error types (`is_ingest_cancelled`, `api/services/ingest.py`). The status sync skips a cancelled file, so it keeps its error even once SDA lists it
+again, for example after the user uploads it again, until an operator retries it with the admin CLI's
+`sda retry-cancelled`. The other files of the submission carry on, the submission is not ingested meanwhile, and once
+every file is ready or cancelled its inbox is no longer listed. A file is named in a warning on the scan that
+cancels it.
+
+A `transient_error` (`ServiceHandlerSystemException`, such as a timeout) does not itself cancel the file: the next sync
+puts the file back to the status SDA lists, and the failed request is sent again. If SDA by then lists the file as
+failed, or no longer lists it, the sync stores a `user_error` instead, which cancels it. Publishing checked that the
+data files were in the inbox, and uploaded the metadata XMLs there, so a file that SDA no longer lists has disappeared
+since, and an operator should look at it.
+
+`sda retry-cancelled` (`SDAIngestRetryService`) claims the submission as the scanner does, so the two never work on
+it at once, puts its cancelled files back to `submitted` without their errors, and deletes the records of their
+earlier requests, so that the retry cooldown does not hold them back. The next scan reads their statuses from SDA,
+cancels again a file that SDA still lists as failed, and leaves a file that SDA does not list waiting to be
+uploaded. `sda list-cancelled` prints the submissions with cancelled files, and the files, as JSON. The admin
+CLI registers the `sda` commands only when the deployment profile's `sda_ingest` is set, as the server starts the
+scanner only then.
 
 ### Logging
 

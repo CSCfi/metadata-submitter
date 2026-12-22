@@ -7,13 +7,19 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from datetime import datetime
 
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from ...api.exceptions import ServiceHandlerSystemException, SystemException
+from ...api.exceptions import ServiceHandlerSystemException, SystemException, UserException
 from ...conf.admin import admin_config
+from ...database.postgres.models import FileEntity, SubmissionEntity
+from ...database.postgres.repositories.dispatch import DispatchRepository
+from ...database.postgres.repositories.file import FileRepository
+from ...database.postgres.repositories.submission import SubmissionRepository
 from ...database.postgres.repository import transaction
 from ...database.postgres.services.dispatch import DispatchKey, is_due
+from ...database.postgres.services.submission import UnknownSubmissionUserException
 from ...helpers.logger import LOG
 from ..handlers.restapi import RESTAPIServiceHandlers, RESTAPIServices
 from ..models.models import IngestErrorType, IngestFileState, IngestStatus
@@ -29,6 +35,27 @@ _ACTION_FILE_ACCESSION = "file_accession"
 _ACTION_DATASET_CREATE = "dataset_create"
 _ACTION_DATASET_RELEASE = "dataset_release"
 _ACTION_DATASET_REMOVE_FILE = "dataset_remove_file"
+
+# The error types that cancel a file's ingest. A file stored as an error of one of these types is left as it is
+# by the scanner until an operator retries it with the admin CLI's 'sda retry-cancelled' command.
+#
+# A user error is stored when the Admin API lists the file in the user's inbox (GET /users/{user}/files) with
+# fileStatus "error". It has been confirmed with NBIS that SDA does not retry a file with fileStatus "error", so the
+# user has to fix the file. It is also stored when the Admin API no longer lists a file that has a transient error.
+# A permanent error is an unexpected error of ours, not a request that the Admin API failed or rejected.
+_CANCELLED_ERROR_TYPES = frozenset({IngestErrorType.USER_ERROR, IngestErrorType.PERMANENT_ERROR})
+
+
+def is_ingest_cancelled(ingest_status: IngestStatus, ingest_error_type: IngestErrorType | None) -> bool:
+    """Whether a file's ingest is cancelled, until an operator retries it.
+
+    :param ingest_status: the file's ingest status.
+    :param ingest_error_type: the file's ingest error type.
+    :returns: ``True`` if the file is stored as an error that cancels its ingest.
+    """
+    return ingest_status == IngestStatus.ERROR and ingest_error_type in _CANCELLED_ERROR_TYPES
+
+
 # File step outcomes besides the dispatched action itself.
 _OUTCOME_COOLDOWN = "cooldown"
 _OUTCOME_FAILED = "failed"
@@ -188,19 +215,38 @@ class SDAIngestService(IngestService):
         if not dispatches:
             LOG.info("Starting ingest for submission %s with %d file(s)", submission_id, len(files))
 
+        # Files already cancelled before this scan, stored as error with the type user_error or permanent_error.
+        # They are neither synced nor sent to SDA until an operator retries them with the
+        # admin command 'sda retry-cancelled'.
+        cancelled = {file.file_id for file in files if is_ingest_cancelled(file.ingest_status, file.ingest_error_type)}
+        if cancelled:
+            LOG.debug("Submission %s has %d cancelled file(s) waiting to be retried", submission_id, len(cancelled))
+
         # 2. Sync local file statuses with the Admin API to pick up any progress made by a previous run.
         #    Once every file is READY there is no progress left to pick up, and once the dataset is created
         #    the Admin API no longer lists its files, so the sync is skipped while waiting for the release.
+        #    Cancelled files are not synced. A file with a transient error is synced, which puts it back to
+        #    the status SDA lists, so its request is sent again.
         user_id = submission.projectId
-        if all(file.ingest_status == IngestStatus.READY for file in files):
+        files_to_sync = [
+            file for file in files if file.file_id not in cancelled and file.ingest_status != IngestStatus.READY
+        ]
+        if not files_to_sync and not cancelled:
             LOG.debug(
                 "All %d file(s) of submission %s are ready, skipping Admin API status sync", len(files), submission_id
+            )
+        elif not files_to_sync:
+            LOG.debug(
+                "%d file(s) of submission %s are ready and %d cancelled, skipping Admin API status sync",
+                len(files) - len(cancelled),
+                submission_id,
+                len(cancelled),
             )
         else:
             # An imported submission keeps the dataset root directory.
             dataset_dir = get_bp_dataset_dir(submission, (file.path for file in files))
             await self._sync_file_ingest_states(
-                user_id=user_id, submission_id=submission_id, file_states=files, dataset_dir=dataset_dir
+                user_id=user_id, submission_id=submission_id, file_states=files_to_sync, dataset_dir=dataset_dir
             )
             # Step 3 reads the statuses the sync just updated.
             files = await self._services.file.get_ingest_file_states(submission_id)
@@ -208,6 +254,13 @@ class SDAIngestService(IngestService):
         # 3. Advance each file that is still in progress by issuing the appropriate Admin API call.
         outcomes: Counter[str] = Counter()
         for file in files:
+            if file.file_id in cancelled:
+                # Cancelled before this scan.
+                continue
+            if is_ingest_cancelled(file.ingest_status, file.ingest_error_type):
+                # Cancelled by this scan's sync, because SDA lists fileStatus "error" or no longer lists the file.
+                self._log_cancelled(submission_id, file, file.ingest_error)
+                continue
             try:
                 outcome = await self._ingest_file(
                     user_id=user_id,
@@ -225,10 +278,11 @@ class SDAIngestService(IngestService):
                     file.path,
                 )
                 ingest_error_type = self._classify_admin_error(e)
+                ingest_error = self._describe_ingest_error(file, e)
                 await self._services.file.update_ingest_status(
                     file.file_id,
                     IngestStatus.ERROR,
-                    ingest_error=str(e),
+                    ingest_error=ingest_error,
                     ingest_error_type=ingest_error_type,
                 )
                 outcomes[_OUTCOME_FAILED] += 1
@@ -238,6 +292,9 @@ class SDAIngestService(IngestService):
                     file.file_id,
                     ingest_error_type,
                 )
+                # Cancelled by this request's permanent error. The file was not cancelled before the request.
+                if is_ingest_cancelled(IngestStatus.ERROR, ingest_error_type):
+                    self._log_cancelled(submission_id, file, ingest_error)
 
         if outcomes:
             # A scan that only waits on earlier dispatches makes no progress worth logging at info level.
@@ -276,6 +333,24 @@ class SDAIngestService(IngestService):
         await self._services.submission.update_ingested(submission_id)
         LOG.info("Ingest complete for submission %s", submission_id)
         return True
+
+    @staticmethod
+    def _log_cancelled(submission_id: str, file: IngestFileState, ingest_error: str | None) -> None:
+        """Log that a file's ingest has been cancelled after an error, until an operator retries it.
+
+        :param submission_id: the submission the file belongs to.
+        :param file: the file.
+        :param ingest_error: the error.
+        """
+        LOG.warning(
+            "Cancelled ingest of submission %s file_id=%s path=%s after an error: %s. "
+            "The file will not be ingested until it is retried with the admin command 'sda retry-cancelled %s'.",
+            submission_id,
+            file.file_id,
+            file.path,
+            ingest_error,
+            submission_id,
+        )
 
     async def _finalize_dataset(
         self,
@@ -484,6 +559,16 @@ class SDAIngestService(IngestService):
             # because it belongs to a created dataset. In that case we want to keep the existing status in
             # the DB and avoid overwriting it with None.
             admin_status = admin_status_by_path.get(file.path)
+            if admin_status is None and file.ingest_error_type == IngestErrorType.TRANSIENT_ERROR:
+                # Our request failed transiently and SDA no longer lists the file, for example because it was removed
+                # from the inbox. It is stored as a user error, which cancels it.
+                await self._services.file.update_ingest_status(
+                    file.file_id,
+                    IngestStatus.ERROR,
+                    ingest_error="Admin API no longer lists the file",
+                    ingest_error_type=IngestErrorType.USER_ERROR,
+                )
+                continue
             if admin_status is None:
                 without_status += 1
                 LOG.debug(
@@ -505,8 +590,11 @@ class SDAIngestService(IngestService):
                 )
                 continue
 
-            # Skip no-op updates
-            if parsed_status == file.ingest_status:
+            # Skip unchanged statuses, except a transient error. Our request failed for a reason outside SDA, such as
+            # a timeout, so the file's actual status is the one SDA lists now. If SDA lists an error, it is stored as
+            # a user error, which cancels the file ingestion. Any other status SDA lists, such as uploaded, is stored as
+            # usual, clearing the error.
+            if parsed_status == file.ingest_status and file.ingest_error_type != IngestErrorType.TRANSIENT_ERROR:
                 continue
 
             transitions[f"{file.ingest_status.value} -> {parsed_status.value}"] += 1
@@ -519,15 +607,9 @@ class SDAIngestService(IngestService):
                 parsed_status.value,
             )
 
-            # Admin-reported error statuses are persisted with a user-error classification.
+            # An error that SDA reports is a user error, which cancels the file's ingest until an operator retries
+            # it. It has been confirmed with SDA that SDA does not retry a file it has reported as failed.
             if parsed_status == IngestStatus.ERROR:
-                # Each failed file is named, since someone has to act on it.
-                LOG.warning(
-                    "Admin API reported an error for submission %s file_id=%s path=%s",
-                    submission_id,
-                    file.file_id,
-                    file.path,
-                )
                 await self._services.file.update_ingest_status(
                     file.file_id,
                     IngestStatus.ERROR,
@@ -628,11 +710,25 @@ class SDAIngestService(IngestService):
         """Return IDs of all published-but-not-ingested BP submissions."""
         return await self._services.submission.get_submission_ids_for_ingest(workflow=SubmissionWorkflow.BP)
 
+    @staticmethod
+    def _describe_ingest_error(file: IngestFileState, exc: Exception) -> str:
+        """Describe a file's failed ingest step, with the action and any status code the Admin API returned.
+
+        :param file: the file as it was before the step, whose status tells which action was taken.
+        :param exc: the exception the step raised.
+        :returns: the error text to store for the file.
+        """
+        action = _ACTION_FILE_ACCESSION if file.ingest_status == IngestStatus.VERIFIED else _ACTION_FILE_INGEST
+        error = f"{action} failed: {exc}"
+        if isinstance(exc, ServiceHandlerSystemException) and exc.service_status_code is not None:
+            error += f" (status {exc.service_status_code})"
+        return error
+
     def _classify_admin_error(self, exc: Exception) -> IngestErrorType:
         """Classify an exception raised by the Admin API into a broad error category.
 
-        ServiceHandlerSystemException indicates an infrastructure problem (e.g. network timeout)
-        that may resolve on its own, so it is classified as TRANSIENT_ERROR.
+        A ServiceHandlerSystemException is raised for every failed Admin API request. It is a TRANSIENT_ERROR,
+        which may resolve on its own, whatever the status code.
 
         All other exceptions are treated as PERMANENT_ERROR since they likely indicate a problem with the file
         or its metadata that won't resolve without user intervention.
@@ -641,6 +737,7 @@ class SDAIngestService(IngestService):
         :returns: the matching :class:`IngestErrorType` member.
         """
         if isinstance(exc, ServiceHandlerSystemException):
+            # Even a 400 or 404 may only mean that SDA has already processed the file further.
             return IngestErrorType.TRANSIENT_ERROR
         return IngestErrorType.PERMANENT_ERROR
 
@@ -655,3 +752,136 @@ class SDAIngestService(IngestService):
         """Open a new database session and run action inside a transaction."""
         async with transaction(self._session_factory_provider()):
             return await action()
+
+
+class CancelledSubmission(BaseModel):
+    """A submission and its cancelled SDA ingest files."""
+
+    model_config = ConfigDict(frozen=True)
+
+    submission_id: str
+    name: str
+    project_id: str
+    files: list[IngestFileState]
+
+
+class SDAIngestRetryService:
+    """Lists and retries the files whose SDA ingest is cancelled.
+
+    The ingest scanner skips cancelled files until they are retried here.
+    """
+
+    def __init__(
+        self,
+        submission_repository: SubmissionRepository,
+        file_repository: FileRepository,
+        dispatch_repository: DispatchRepository,
+    ) -> None:
+        """Initialize the service.
+
+        :param submission_repository: The submission repository.
+        :param file_repository: The file repository.
+        :param dispatch_repository: The dispatch repository, which records the requests sent to SDA.
+        """
+        self.submission_repository = submission_repository
+        self.file_repository = file_repository
+        self.dispatch_repository = dispatch_repository
+
+    async def get_cancelled_submissions(self) -> list[CancelledSubmission]:
+        """Get every submission with files whose ingest is cancelled.
+
+        :returns: The submissions and their cancelled files, ordered by submission id.
+        """
+        files_by_submission: dict[str, list[FileEntity]] = {}
+        async for file in self.file_repository.get_files(ingest_statuses=[IngestStatus.ERROR]):
+            if is_ingest_cancelled(file.ingest_status, file.ingest_error_type):
+                files_by_submission.setdefault(file.submission_id, []).append(file)
+
+        submissions = []
+        for submission_id in sorted(files_by_submission):
+            submission = await self.submission_repository.get_submission_by_id(submission_id)
+            if submission is not None:
+                submissions.append(self._cancelled_submission(submission, files_by_submission[submission_id]))
+        return submissions
+
+    async def retry_cancelled(self, submission_id: str) -> CancelledSubmission:
+        """Retry the ingest of a submission's cancelled files.
+
+        Puts the cancelled files back to submitted, which clears their errors, and deletes the records of the
+        requests already sent to SDA for them, so that the next scan reads their statuses from SDA and sends their
+        requests again. A file that SDA still lists as failed is cancelled again, and a file that SDA does
+        not list waits to be uploaded.
+
+        Locks the submission like the ingest scanner, so the two never work on it at once.
+
+        :param submission_id: The submission id.
+        :returns: The submission and the files that will be retried, as they were before the retry.
+        :raises UserException: If the submission has no cancelled files, or is being ingested right now.
+        """
+        submission = await self.submission_repository.get_submission_by_id(submission_id)
+        if submission is None:
+            raise UnknownSubmissionUserException(submission_id)
+        if not submission.is_published or submission.is_ingested:
+            raise UserException(
+                f"Submission '{submission_id}' can be retried only once it has been published and before it has "
+                "been ingested."
+            )
+        if await self.submission_repository.claim_submission_for_ingest(submission_id) is None:
+            raise UserException(f"Submission '{submission_id}' is locked by the ingest scanner. Try again in a minute.")
+
+        files = [
+            file
+            async for file in self.file_repository.get_files(
+                submission_id=submission_id, ingest_statuses=[IngestStatus.ERROR]
+            )
+            if is_ingest_cancelled(file.ingest_status, file.ingest_error_type)
+        ]
+        if not files:
+            raise UserException(f"Submission '{submission_id}' has no files whose ingest was cancelled.")
+
+        # Described before the files are changed, so that it shows their errors.
+        cancelled = self._cancelled_submission(submission, files)
+
+        def _retry(file: FileEntity) -> None:
+            file.ingest_status = IngestStatus.SUBMITTED
+            file.ingest_error = None
+            file.ingest_error_type = None
+            file.ingest_error_count = None
+
+        for file in files:
+            await self.file_repository.update_file(file.file_id, _retry)
+
+        # The records of the requests already sent for the files are deleted, so that the requests are not held back
+        # until their retry cooldown ends.
+        await self.dispatch_repository.delete_dispatches(
+            submission_id,
+            _SDA_ADMIN_SERVICE,
+            actions=(_ACTION_FILE_INGEST, _ACTION_FILE_ACCESSION),
+            targets=[file.file_id for file in files],
+        )
+        return cancelled
+
+    @staticmethod
+    def _cancelled_submission(submission: SubmissionEntity, files: list[FileEntity]) -> CancelledSubmission:
+        """Describe a submission and its cancelled files.
+
+        :param submission: The submission.
+        :param files: The submission's cancelled files.
+        :returns: The submission and its cancelled files, ordered by path.
+        """
+        return CancelledSubmission(
+            submission_id=submission.submission_id,
+            name=submission.name,
+            project_id=submission.project_id,
+            files=[
+                IngestFileState(
+                    file_id=file.file_id,
+                    path=file.path,
+                    ingest_status=file.ingest_status,
+                    ingest_error=file.ingest_error,
+                    ingest_error_type=file.ingest_error_type,
+                    ingest_error_count=file.ingest_error_count,
+                )
+                for file in sorted(files, key=lambda file: file.path)
+            ],
+        )

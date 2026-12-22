@@ -501,7 +501,7 @@ async def test_sda_ingest_summarises_file_steps(caplog) -> None:
 
 @pytest.mark.asyncio
 async def test_sda_ingest_summarises_status_updates(caplog) -> None:
-    """Status updates are logged once per submission by transition, and only errors per file."""
+    """Status updates are logged once per submission by transition, not per file."""
     file_states = [
         IngestFileState(file_id="id-1", path="f1", ingest_status=IngestStatus.UPLOADED),
         IngestFileState(file_id="id-2", path="f2", ingest_status=IngestStatus.VERIFIED),
@@ -533,8 +533,8 @@ async def test_sda_ingest_summarises_status_updates(caplog) -> None:
         "verified -> ready: 2"
     ) in info
     assert not [m for m in info if "file_id=" in m]
-    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
-    assert warnings == [f"Admin API reported an error for submission {_SUBMISSION_ID} file_id=id-4 path=f4"]
+    # The scan logs the failed file when it cancels it.
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
 
 
 @pytest.mark.asyncio
