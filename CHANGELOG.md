@@ -9,6 +9,7 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 
 ### Changed
 
+- `ObjectSubmission.document` holds the submitted file's bytes, and each submitted XML file is parsed once from them. `XmlStringDocumentsProcessor` is removed.
 - (admins) /health answers at once, so container probes can use a short timeout, for example every 10 s, with a 3 s timeout and 3 retries.
 - (admins) `/health` returns the result of the last background check without contacting any service, so it answers at once. Its status is "Error" if that check is older than three check intervals.
 - Docker Compose API containers wait for the mock services they check to be healthy, and their health probe is tightened (every 10 s, 3 s timeout, 3 retries).
@@ -37,6 +38,7 @@ and this project adheres to [Calendar Versioning](https://calver.org/).
 
 ### Fixed
 
+- (users) Submitted XML saved as UTF-8 but declaring another encoding, such as ISO-8859-1, had its non-ASCII text corrupted ("ä" stored as "Ã¤"). XML is now read in its actual encoding and stored as UTF-8, and XML in another encoding than UTF-8 is accepted. Text stored before this fix is not corrected.
 - (users) Publishing a submission whose REMS catalogue item title would be over 256 characters failed with a server error after the DOI was registered. Publishing now refuses it before anything is registered, and the error says how many characters the submission title (SD) or dataset alias (Bigpicture) may have.
 - (users) Bigpicture 3.0 policies use the allowed geographical distribution values of the v3.0.0 metadata standard, and 2.0 policies accept only the 2.0 values.
 - Merge request pipelines run the unit and integration tests when only code under metadata_backend changes. Until now such merge requests skipped them.
