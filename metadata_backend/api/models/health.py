@@ -1,5 +1,6 @@
 """Health models."""
 
+from datetime import datetime
 from enum import Enum
 
 from pydantic import BaseModel
@@ -19,3 +20,5 @@ class ServiceHealth(BaseModel):
 
     status: Health
     services: dict[str, Health]
+    # When the services were checked. None if they have not been checked yet.
+    checked: datetime | None = None

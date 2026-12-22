@@ -3,6 +3,7 @@
 import logging
 
 from metadata_backend.api.models.health import Health, ServiceHealth
+from metadata_backend.api.services.health import overall_health
 from metadata_backend.conf.deployment import deployment_config
 
 LOG = logging.getLogger(__name__)
@@ -19,17 +20,12 @@ class TestPublicEndpoints:
             assert resp.status == 200
             result = await resp.json()
             health = ServiceHealth.model_validate(result)
+            # The result of the background health monitor, which checked the services before the server started.
+            assert health.checked is not None
 
             # Check overall service health.
 
-            services = health.services.values()
-
-            if Health.ERROR in services:
-                assert health.status == Health.ERROR
-            elif Health.DOWN in services:
-                assert health.status == Health.DOWN
-            else:
-                assert health.status == Health.UP
+            assert health.status == overall_health(health.services.values())
 
             # Check individual service health.
 
@@ -52,17 +48,12 @@ class TestPublicEndpoints:
             assert resp.status == 200
             result = await resp.json()
             health = ServiceHealth.model_validate(result)
+            # The result of the background health monitor, which checked the services before the server started.
+            assert health.checked is not None
 
             # Check overall service health.
 
-            services = health.services.values()
-
-            if Health.ERROR in services:
-                assert health.status == Health.ERROR
-            elif Health.DOWN in services:
-                assert health.status == Health.DOWN
-            else:
-                assert health.status == Health.UP
+            assert health.status == overall_health(health.services.values())
 
             # Check individual service health.
 

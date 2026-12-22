@@ -110,7 +110,9 @@ class ServiceHandler(HealthHandler):
             # Lock to prevent race conditions from several service handlers.
             async with cls._health_http_client_lock:
                 if cls._health_http_client is None:
-                    cls._health_http_client = httpx.AsyncClient(timeout=10)
+                    # No timeout of its own: HealthMonitor (api/services/health.py) limits the whole
+                    # check with HEALTH_CHECK_TIMEOUT and reports a check that exceeds it as degraded.
+                    cls._health_http_client = httpx.AsyncClient(timeout=None)
         return cls._health_http_client
 
     @classmethod
@@ -298,14 +300,6 @@ class ServiceHandler(HealthHandler):
                 return Health.DOWN
 
             return Health.UP
-
-        except httpx.TimeoutException:
-            LOG.warning(
-                "Health check timed out for service '%s', url=%s",
-                self.service_name,
-                self.healthcheck_url,
-            )
-            return Health.DEGRADED
 
         except httpx.ConnectError:
             LOG.error(

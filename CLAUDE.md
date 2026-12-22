@@ -101,6 +101,36 @@ The background ingest scanner runs outside the middleware: `SDAIngestService._wi
 transaction per submission and sets the same `ContextVar`. An ingest error other than a database error is
 raised only after that transaction commits, so the dispatch records of Admin API calls SDA accepted are kept.
 
+### Health monitor
+
+`/health` contacts no service. It returns the result that `HealthMonitor` (`api/services/health.py`)
+stored last, so it answers at once, with the time of the check in `checked`. `lifespan` runs one round
+of checks before the server serves, so a result always exists, and then runs the monitor as a task until
+shutdown, cancelling it before the OpenBao service, the database engine and the shared health check client
+it uses are closed. Each worker process runs its own monitor, like the ingest scanner. An app created for
+unit tests (`create_app(session)`) runs none, so its tests do not contact the services; its `/health`
+reports `Error` with no services. Tests put a monitor of `tests/unit/health.py:FakeHealthHandler`s in its
+place.
+
+A round checks every service at the same time, each within `HEALTH_CHECK_TIMEOUT` (default 5 s), enforced
+with `asyncio.timeout` around the whole check, the database's included. A check that runs out of time
+reports the service as `Degraded`, and one that raises as `Error`. It is the only timeout of a check:
+the shared health check client of `ServiceHandler` has none. The next round
+starts `HEALTH_CHECK_INTERVAL` (default 60 s) after a round ends. `conf/health.py` requires both to be
+positive and the timeout to be less than the interval, so an invalid value fails at startup.
+
+A result older than `MAX_AGE_INTERVALS` (3) intervals is reported with the status `Error`, keeping each
+service's last health. Without that, a monitor task that died, or hung in a check that ignores
+cancellation, would leave its last result, possibly `Up`, in place for good; checking that the task is
+alive would catch only the first. The age is not configurable: because the timeout is less than the
+interval, three intervals always exceed the longest normal gap between results (interval + timeout).
+
+The response status is always 200, so the container probe (`docker-compose.yml`: every 10 s, 3 s timeout,
+3 retries, `curl --max-time 2`) shows only that the server responds, and a container is not restarted
+because another service is down. The API containers depend on the mocks they check being healthy, so that
+the integration tests, which expect every service `Up`, never read a startup round taken before a mock was
+up. In the `demo` profile the NBIS API runs without mockadmin, so that dependency is `required: false`.
+
 ### Logging
 
 `LOG_FORMAT` (`TEXT` by default, or `JSON`) sets the format of every log. Every log except the audit

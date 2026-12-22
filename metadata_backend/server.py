@@ -32,6 +32,7 @@ from .api.middlewares import AuditMiddleware, add_auth_middlewares, add_middlewa
 from .api.models.app import app_state
 from .api.models.submission import PaginatedSubmissions
 from .api.services.auth import AuthService
+from .api.services.health import HealthMonitor
 from .api.services.ingest import SDAIngestService
 from .api.services.openbao import create_openbao_service
 from .conf.database import database_config
@@ -101,6 +102,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         # Check encryption service at startup.
         await openbao_service.validate()
 
+    # Check the services once before serving, so that the health endpoint always has a result,
+    # then keep checking them in the background.
+    health_monitor_task: asyncio.Task[None] | None = None
+    health_monitor = getattr(state, "health_monitor", None)
+    if health_monitor is not None:
+        await health_monitor.check_once()
+        health_monitor_task = asyncio.create_task(health_monitor.run_forever())
+
     # Start background ingest scanner task for NBIS deployment.
     ingest_scanner_task: asyncio.Task[None] | None = None
     ingest_scanner_service = getattr(state, "ingest_scanner_service", None)
@@ -114,12 +123,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 
     LOG.info("Server stopping")
 
-    if ingest_scanner_task is not None:
-        ingest_scanner_task.cancel()
-        try:
-            await ingest_scanner_task
-        except asyncio.CancelledError:
-            pass
+    # Stopped before the OpenBao service, the database engine and the health check client are closed,
+    # since the tasks use them.
+    for task in (health_monitor_task, ingest_scanner_task):
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
     if openbao_service is not None:
         await openbao_service.close()
@@ -224,6 +236,24 @@ def create_app(session: AsyncSession | None = None) -> ASGIApp:
         openbao=openbao_service,
     )
 
+    # Provide the background health monitor. An app created for unit tests runs none, so that its
+    # tests do not contact the services.
+    health_handlers = [
+        handlers.datacite,
+        handlers.pid,
+        handlers.metax,
+        handlers.ror,
+        handlers.rems,
+        handlers.auth,
+        handlers.keystone,
+        handlers.admin,
+        handlers.database,
+        handlers.openbao,
+    ]
+    app.state.health_monitor = (
+        None if session else HealthMonitor([handler for handler in health_handlers if handler is not None])
+    )
+
     # Provide ingest scanner service.
     app.state.ingest_scanner_service = None
     if profile.sda_ingest and deployment_services.admin is not None and not session:
@@ -238,7 +268,6 @@ def create_app(session: AsyncSession | None = None) -> ASGIApp:
     _publish_submission = PublishAPIHandler(services, handlers)
     _rems = RemsAPIHandler(services, handlers)
     _file = FilesAPIHandler(services, handlers)
-    _health = HealthAPIHandler(services, handlers)
     _key = KeyAPIHandler(services, handlers)
     _user = UserAPIHandler(services, handlers)
     _auth = AuthAPIHandler(deployment_services.auth)
@@ -403,7 +432,7 @@ def create_app(session: AsyncSession | None = None) -> ASGIApp:
     #
 
     health_router = APIRouter(prefix=config.API_PREFIX, tags=["Health"])
-    health_router.add_api_route("/health", _health.get_health_status, methods=GET)
+    health_router.add_api_route("/health", HealthAPIHandler.get_health_status, methods=GET)
 
     # OpenAPI router (authorization not required).
     #
